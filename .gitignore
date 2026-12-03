@@ -1,0 +1,19 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.vscode/
+.idea/
+# Large binary meshes/results stay local; commit only small examples under examples/data/
+*.msh
+*.vtu
+*.vtk
+!examples/data/*.msh
+!examples/data/*.stl

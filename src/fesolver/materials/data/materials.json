@@ -1,0 +1,13 @@
+{
+  "_note": "SEED DATA ONLY: typical room-temperature values. Kaden: verify every row against MIL-HDBK-5J / MMPDS / supplier datasheets and fill in `source` before relying on these. Units: E in GPa, strengths in MPa.",
+  "materials": [
+    {"name": "Aluminum 6061-T6", "category": "Aluminum", "E_GPa": 68.9, "nu": 0.33, "rho_kg_m3": 2700, "yield_MPa": 276, "uts_MPa": 310, "source": "TODO verify"},
+    {"name": "Aluminum 7075-T6", "category": "Aluminum", "E_GPa": 71.7, "nu": 0.33, "rho_kg_m3": 2810, "yield_MPa": 503, "uts_MPa": 572, "source": "TODO verify"},
+    {"name": "Aluminum 2024-T3", "category": "Aluminum", "E_GPa": 73.1, "nu": 0.33, "rho_kg_m3": 2780, "yield_MPa": 345, "uts_MPa": 483, "source": "TODO verify"},
+    {"name": "Titanium Ti-6Al-4V", "category": "Titanium", "E_GPa": 113.8, "nu": 0.342, "rho_kg_m3": 4430, "yield_MPa": 880, "uts_MPa": 950, "source": "TODO verify"},
+    {"name": "Steel AISI 1020", "category": "Steel", "E_GPa": 205, "nu": 0.29, "rho_kg_m3": 7870, "yield_MPa": 350, "uts_MPa": 420, "source": "TODO verify"},
+    {"name": "Stainless Steel 304", "category": "Steel", "E_GPa": 193, "nu": 0.29, "rho_kg_m3": 8000, "yield_MPa": 215, "uts_MPa": 505, "source": "TODO verify"},
+    {"name": "Magnesium AZ31B", "category": "Magnesium", "E_GPa": 45, "nu": 0.35, "rho_kg_m3": 1770, "yield_MPa": 200, "uts_MPa": 260, "source": "TODO verify"},
+    {"name": "Copper C11000", "category": "Copper", "E_GPa": 117, "nu": 0.34, "rho_kg_m3": 8960, "yield_MPa": 69, "uts_MPa": 220, "source": "TODO verify"}
+  ]
+}

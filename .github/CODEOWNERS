@@ -1,0 +1,12 @@
+# TODO (K1): replace the placeholder handles with real GitHub usernames.
+/src/fesolver/core/                @CSMChudmeister @xsweeney11 @brmarcial @shanko-kneass
+/src/fesolver/mesh_io/             @CSMChudmeister
+/src/fesolver/materials/           @CSMChudmeister
+/src/fesolver/pipeline.py          @CSMChudmeister
+/src/fesolver/testing/             @CSMChudmeister
+/.github/                          @CSMChudmeister
+/src/fesolver/solver/              @xsweeney11
+/src/fesolver/conditions/          @brmarcial
+/src/fesolver/post/                @brmarcial
+/src/fesolver/viz/                 @shanko-kneass
+/src/fesolver/gui/                 @shanko-kneass
