@@ -1,13 +1,155 @@
 {
-  "_note": "SEED DATA ONLY: typical room-temperature values. Kaden: verify every row against MIL-HDBK-5J / MMPDS / supplier datasheets and fill in `source` before relying on these. Units: E in GPa, strengths in MPa.",
+  "_note": "Isotropic linear-elastic room-temperature values. These are TYPICAL datasheet numbers, NOT design allowables (A/B-basis). Only the 4130 row has been checked against a datasheet so far; spot-check the rest against MatWeb / MMPDS before the report. Units: E in GPa, strengths in MPa.",
   "materials": [
-    {"name": "Aluminum 6061-T6", "category": "Aluminum", "E_GPa": 68.9, "nu": 0.33, "rho_kg_m3": 2700, "yield_MPa": 276, "uts_MPa": 310, "source": "TODO verify"},
-    {"name": "Aluminum 7075-T6", "category": "Aluminum", "E_GPa": 71.7, "nu": 0.33, "rho_kg_m3": 2810, "yield_MPa": 503, "uts_MPa": 572, "source": "TODO verify"},
-    {"name": "Aluminum 2024-T3", "category": "Aluminum", "E_GPa": 73.1, "nu": 0.33, "rho_kg_m3": 2780, "yield_MPa": 345, "uts_MPa": 483, "source": "TODO verify"},
-    {"name": "Titanium Ti-6Al-4V", "category": "Titanium", "E_GPa": 113.8, "nu": 0.342, "rho_kg_m3": 4430, "yield_MPa": 880, "uts_MPa": 950, "source": "TODO verify"},
-    {"name": "Steel AISI 1020", "category": "Steel", "E_GPa": 205, "nu": 0.29, "rho_kg_m3": 7870, "yield_MPa": 350, "uts_MPa": 420, "source": "TODO verify"},
-    {"name": "Stainless Steel 304", "category": "Steel", "E_GPa": 193, "nu": 0.29, "rho_kg_m3": 8000, "yield_MPa": 215, "uts_MPa": 505, "source": "TODO verify"},
-    {"name": "Magnesium AZ31B", "category": "Magnesium", "E_GPa": 45, "nu": 0.35, "rho_kg_m3": 1770, "yield_MPa": 200, "uts_MPa": 260, "source": "TODO verify"},
-    {"name": "Copper C11000", "category": "Copper", "E_GPa": 117, "nu": 0.34, "rho_kg_m3": 8960, "yield_MPa": 69, "uts_MPa": 220, "source": "TODO verify"}
+    {
+      "name": "Aluminum 2024-T3",
+      "category": "Aluminum",
+      "E_GPa": 73.1,
+      "nu": 0.33,
+      "rho_kg_m3": 2780,
+      "yield_MPa": 345,
+      "uts_MPa": 483,
+      "source": "Typical room-temp datasheet value (MatWeb-style), T3 temper; not a design allowable"
+    },
+    {
+      "name": "Aluminum 5052-H32",
+      "category": "Aluminum",
+      "E_GPa": 70.3,
+      "nu": 0.33,
+      "rho_kg_m3": 2680,
+      "yield_MPa": 193,
+      "uts_MPa": 228,
+      "source": "Typical room-temp datasheet value, H32 temper; not a design allowable"
+    },
+    {
+      "name": "Aluminum 6061-T6",
+      "category": "Aluminum",
+      "E_GPa": 68.9,
+      "nu": 0.33,
+      "rho_kg_m3": 2700,
+      "yield_MPa": 276,
+      "uts_MPa": 310,
+      "source": "Typical room-temp datasheet value, T6 temper; not a design allowable"
+    },
+    {
+      "name": "Aluminum 7075-T6",
+      "category": "Aluminum",
+      "E_GPa": 71.7,
+      "nu": 0.33,
+      "rho_kg_m3": 2810,
+      "yield_MPa": 503,
+      "uts_MPa": 572,
+      "source": "Typical room-temp datasheet value, T6 temper; not a design allowable"
+    },
+    {
+      "name": "Titanium Ti-6Al-4V (annealed)",
+      "category": "Titanium",
+      "E_GPa": 113.8,
+      "nu": 0.342,
+      "rho_kg_m3": 4430,
+      "yield_MPa": 880,
+      "uts_MPa": 950,
+      "source": "Typical room-temp datasheet value, annealed; not a design allowable"
+    },
+    {
+      "name": "Titanium Grade 2 (CP)",
+      "category": "Titanium",
+      "E_GPa": 105,
+      "nu": 0.37,
+      "rho_kg_m3": 4510,
+      "yield_MPa": 275,
+      "uts_MPa": 345,
+      "source": "ASTM B265 Grade 2 minimum yield/UTS; modulus typical"
+    },
+    {
+      "name": "Steel ASTM A36",
+      "category": "Steel",
+      "E_GPa": 200,
+      "nu": 0.26,
+      "rho_kg_m3": 7850,
+      "yield_MPa": 250,
+      "uts_MPa": 400,
+      "source": "ASTM A36 specified minimum yield, UTS (400 MPa low end of 400-550 range); modulus typical"
+    },
+    {
+      "name": "Steel AISI 1020 (as rolled)",
+      "category": "Steel",
+      "E_GPa": 205,
+      "nu": 0.29,
+      "rho_kg_m3": 7870,
+      "yield_MPa": 350,
+      "uts_MPa": 420,
+      "source": "Typical datasheet value, as rolled"
+    },
+    {
+      "name": "Steel AISI 4130 (normalized 870C)",
+      "category": "Steel",
+      "E_GPa": 205,
+      "nu": 0.29,
+      "rho_kg_m3": 7850,
+      "yield_MPa": 435,
+      "uts_MPa": 670,
+      "source": "MatWeb/ASM datasheet: AISI 4130 normalized at 870C (spot-checked online)"
+    },
+    {
+      "name": "Steel AISI 4340 (annealed)",
+      "category": "Steel",
+      "E_GPa": 205,
+      "nu": 0.29,
+      "rho_kg_m3": 7850,
+      "yield_MPa": 470,
+      "uts_MPa": 745,
+      "source": "Typical datasheet value, annealed"
+    },
+    {
+      "name": "Stainless Steel 304",
+      "category": "Stainless Steel",
+      "E_GPa": 193,
+      "nu": 0.29,
+      "rho_kg_m3": 8000,
+      "yield_MPa": 215,
+      "uts_MPa": 505,
+      "source": "Typical datasheet value, annealed"
+    },
+    {
+      "name": "Stainless Steel 316",
+      "category": "Stainless Steel",
+      "E_GPa": 193,
+      "nu": 0.29,
+      "rho_kg_m3": 8000,
+      "yield_MPa": 205,
+      "uts_MPa": 515,
+      "source": "Typical datasheet value, annealed"
+    },
+    {
+      "name": "Inconel 718 (aged)",
+      "category": "Nickel Alloy",
+      "E_GPa": 200,
+      "nu": 0.29,
+      "rho_kg_m3": 8190,
+      "yield_MPa": 1034,
+      "uts_MPa": 1241,
+      "source": "Typical datasheet value, solution treated and aged"
+    },
+    {
+      "name": "Magnesium AZ31B-H24",
+      "category": "Magnesium",
+      "E_GPa": 45,
+      "nu": 0.35,
+      "rho_kg_m3": 1770,
+      "yield_MPa": 220,
+      "uts_MPa": 290,
+      "source": "Typical datasheet value, H24 sheet"
+    },
+    {
+      "name": "Copper C11000 (annealed)",
+      "category": "Copper",
+      "E_GPa": 117,
+      "nu": 0.34,
+      "rho_kg_m3": 8960,
+      "yield_MPa": 69,
+      "uts_MPa": 220,
+      "source": "Typical datasheet value, annealed"
+    }
   ]
 }
