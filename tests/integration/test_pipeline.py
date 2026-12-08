@@ -16,7 +16,7 @@ pytestmark = pytest.mark.xfail(raises=NotImplementedError, strict=False,
 def test_axial_bar_matches_hand_calc():
     L, w = 1.0, 0.1
     mesh = make_box_mesh(10, 2, 2, L, w, w)
-    steel = get_material("Steel AISI 1020")
+    steel = get_material("Steel AISI 1020 (as rolled)")
     wall = select_tris_on_plane(mesh, np.array([0, 0, 0.0]), np.array([1, 0, 0.0]), 1e-9)
     tip = select_tris_on_plane(mesh, np.array([L, 0, 0.0]), np.array([1, 0, 0.0]), 1e-9)
     P = 1e4
