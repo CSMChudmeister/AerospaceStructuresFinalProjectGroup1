@@ -98,3 +98,50 @@ def test_open_mesh_failure_reports_error(qapp):
     assert w.mesh is None
     assert errors and "not a volume mesh" in errors[0]
     w.close()
+
+
+# ----------------------------------------------------------------------------- face picking (S3)
+def _face_tris(mesh, face):
+    return np.flatnonzero(mesh.surface_groups == face)
+
+
+def test_pick_highlights_face_and_updates_label(window):
+    window.open_mesh("box.msh")
+    tri = int(_face_tris(window.mesh, 2)[0])
+    window.pick_tri(tri)
+    np.testing.assert_array_equal(window.selection().tri_ids, _face_tris(window.mesh, 2))
+    assert "highlight" in window.plotter.renderer.actors
+    assert "1 face" in window.selection_info.text()
+
+
+def test_shift_pick_multi_select_and_clear(window):
+    window.open_mesh("box.msh")
+    window.pick_tri(int(_face_tris(window.mesh, 0)[0]))
+    window.pick_tri(int(_face_tris(window.mesh, 5)[0]), additive=True)
+    assert len(window.selection().tri_ids) == 16
+    window.clear_button.click()
+    assert window.selection().tri_ids.size == 0
+    assert "highlight" not in window.plotter.renderer.actors
+
+
+def test_reload_clears_selection(window):
+    window.open_mesh("box.msh")
+    window.pick_tri(0)
+    window.unit_combo.setCurrentText("m")
+    assert window.selection().tri_ids.size == 0
+
+
+def test_click_in_viewport_picks_surface(window):
+    window.open_mesh("box.msh")
+    window.plotter.window_size = (400, 300)     # an unshown off-screen widget has size 0x0
+    window.plotter.view_xy()
+    window.plotter.render()
+    w, h = window.plotter.window_size
+    window.click_at(w // 2, h // 2)
+    assert window.selection().tri_ids.size > 0
+    window.click_at(1, 1)                       # background, no shift -> clears
+    assert window.selection().tri_ids.size == 0
+
+
+def test_selection_before_mesh_is_empty(window):
+    assert window.selection().tri_ids.size == 0

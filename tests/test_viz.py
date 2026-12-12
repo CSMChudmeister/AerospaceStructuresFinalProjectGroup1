@@ -149,3 +149,62 @@ def test_show_mesh_does_not_mutate(plotter, mesh):
     show_mesh(plotter, mesh)
     _drawn_grid(plotter).points[:] += 1.0
     np.testing.assert_array_equal(mesh.nodes, nodes0)
+
+
+# ----------------------------------------------------------------------------- picking (S3)
+def _tri_normals(mesh, tri_ids):
+    p = mesh.nodes[mesh.surface_tris[tri_ids]]
+    n = np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])
+    return n / np.linalg.norm(n, axis=1, keepdims=True)
+
+
+def test_highlight_tris_draws_only_those_triangles(plotter, mesh):
+    from fesolver.viz import highlight_tris
+
+    show_mesh(plotter, mesh)
+    ids = np.array([3, 4, 10])
+    highlight_tris(plotter, mesh, ids)
+    hl = plotter.renderer.actors["highlight"]
+    np.testing.assert_array_equal(hl.mapper.dataset.regular_faces, mesh.surface_tris[ids])
+    assert not hl.GetPickable()                   # never steals clicks from the mesh
+
+
+def test_highlight_tris_replaces_and_empty_removes(plotter, mesh):
+    from fesolver.viz import highlight_tris
+
+    show_mesh(plotter, mesh)
+    highlight_tris(plotter, mesh, [1, 2])
+    highlight_tris(plotter, mesh, [5])
+    assert plotter.renderer.actors["highlight"].mapper.dataset.n_cells == 1
+    highlight_tris(plotter, mesh, [])
+    assert "highlight" not in plotter.renderer.actors
+    assert "mesh" in plotter.renderer.actors
+
+
+def test_pick_tri_hits_face_toward_camera(mesh):
+    from fesolver.viz import pick_tri
+
+    pl = pv.Plotter(off_screen=True, window_size=(400, 300))
+    show_mesh(pl, mesh)
+    pl.view_xy()                                  # camera on +z looking down at the top face
+    pl.render()
+    w, h = pl.window_size
+    tri = pick_tri(pl, w // 2, h // 2)
+    assert tri is not None
+    np.testing.assert_allclose(_tri_normals(mesh, [tri])[0], [0, 0, 1], atol=1e-12)
+    assert pick_tri(pl, 1, 1) is None             # corner: background
+    pl.close()
+
+
+def test_pick_tri_ignores_highlight_overlay(mesh):
+    from fesolver.viz import highlight_tris, pick_tri
+
+    pl = pv.Plotter(off_screen=True, window_size=(400, 300))
+    show_mesh(pl, mesh)
+    top = np.flatnonzero(np.isclose(_tri_normals(mesh, np.arange(len(mesh.surface_tris)))[:, 2], 1))
+    highlight_tris(pl, mesh, top)
+    pl.view_xy()
+    pl.render()
+    w, h = pl.window_size
+    assert pick_tri(pl, w // 2, h // 2) in set(top.tolist())
+    pl.close()

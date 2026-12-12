@@ -35,7 +35,7 @@ Size: XS/S/M. Every task: test first, PR, 1 approval, CI green (docs/GIT_WORKFLO
 ## Shanko — viz, gui
 - [ ] **S1 (M)** `build_grid`, `show_results` contour + colorbar + warp, using fake results.
 - [x] **S2 (M)** GUI shell: open mesh, unit dropdown, material combo, central `QtInteractor`, mock-backed.
-- [ ] **S3 (M)** Face picking via `surface_groups` (highlight, multi-select) -> `Selection`.
+- [x] **S3 (M)** Face picking via `surface_groups` (highlight, multi-select) -> `Selection`.
 - [ ] **S4 (M)** Supports/loads panels (add/edit/delete) + glyphs (support symbols, force arrows).
 - [ ] **S5 (S)** Run button in `QThread`, busy state, error dialog (singular matrix etc.).
 - [ ] **S6 (M)** Results panel: field dropdown, deform slider, legend range, probe.

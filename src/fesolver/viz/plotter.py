@@ -50,6 +50,57 @@ def show_mesh(plotter, mesh: Mesh, show_edges: bool = True, color: str = "lightg
                      name="mesh", pickable=True)
 
 
+def highlight_tris(plotter, mesh: Mesh, tri_ids, color: str = "orange") -> None:
+    """Draw the selected surface triangles on top of the mesh (replaces any earlier highlight).
+
+    Args:
+        plotter: pyvista/pyvistaqt plotter that already shows the mesh (`show_mesh`).
+        mesh: nodes (N, 3) m, surface_tris (K, 3).
+        tri_ids: indices into `mesh.surface_tris`; empty removes the highlight.
+        color: highlight colour.
+
+    The overlay is not pickable, so clicks always reach the mesh underneath.
+    """
+    import pyvista as pv
+
+    tri_ids = np.asarray(tri_ids, dtype=np.int64).ravel()
+    if tri_ids.size == 0:
+        plotter.remove_actor("highlight", render=False)
+        return
+    tris = mesh.surface_tris[tri_ids]
+    faces = np.hstack([np.full((len(tris), 1), 3, dtype=np.int64), tris]).ravel()
+    overlay = pv.PolyData(mesh.nodes.copy(), faces)
+    actor = plotter.add_mesh(overlay, color=color, show_edges=True, edge_color="darkred",
+                             name="highlight", pickable=False, reset_camera=False,
+                             render=False)
+    # draw slightly in front of the coplanar mesh so it is not z-fought away
+    mapper = actor.GetMapper()
+    mapper.SetResolveCoincidentTopologyToPolygonOffset()
+    mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(-1.0, -1.0)
+
+
+def pick_tri(plotter, x: int, y: int) -> int | None:
+    """Surface triangle under display pixel (x, y), or None if the mesh is not there.
+
+    (x, y) are VTK display coordinates: pixels from the BOTTOM-left of the render window.
+    Only the actor drawn by `show_mesh` is considered, and its cell id is the index into
+    `mesh.surface_tris`.
+    """
+    from vtkmodules.vtkRenderingCore import vtkCellPicker
+
+    mesh_actor = plotter.renderer.actors.get("mesh")
+    if mesh_actor is None:
+        return None
+    picker = vtkCellPicker()
+    picker.SetTolerance(0.0005)
+    picker.PickFromListOn()
+    picker.AddPickList(mesh_actor)
+    if not picker.Pick(x, y, 0, plotter.renderer):
+        return None
+    cell = picker.GetCellId()
+    return None if cell < 0 else int(cell)
+
+
 def show_results(plotter, mesh: Mesh, results: Results, field: str,
                  deform_scale: float = 1.0, show_edges: bool = False, clim=None) -> None:
     """Draw a nodal result field as a contour plot on an existing plotter.

@@ -3,14 +3,17 @@
 Rule: the GUI never does numerics. It builds a `Study`, calls `fesolver.pipeline.run_study`
 (in a worker thread), and hands the `Results` to `fesolver.viz.show_results`.
 
-S2 (this file): the shell. Open a mesh with a unit dropdown, pick a material, see the mesh in
-a central `QtInteractor`. Supports/Loads/Run/Results panels are placeholders for S3-S6.
+S2: the shell. Open a mesh with a unit dropdown, pick a material, see the mesh in a central
+`QtInteractor`.
+S3: click a face to select it (shift-click adds/removes, click empty space or Esc clears).
+Supports/Loads/Run/Results panels are placeholders for S4-S6.
 """
 from __future__ import annotations
 
 import sys
 from pathlib import Path
 
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
@@ -28,11 +31,13 @@ from PySide6.QtWidgets import (
 )
 from pyvistaqt import QtInteractor
 
-from fesolver.core.types import Material, Mesh, Study
+from fesolver.core.types import Material, Mesh, Selection, Study
 from fesolver.gui.backend import UNIT_SCALES, Backend, MockBackend, RealBackend
-from fesolver.viz import show_mesh
+from fesolver.gui.picking import FaceSelection
+from fesolver.viz import highlight_tris, pick_tri, show_mesh
 
 MESH_FILTER = "Volume meshes (*.msh *.vtk *.vtu *.inp *.med *.xdmf);;All files (*)"
+CLICK_TOLERANCE_PX = 4      # a press/release closer than this is a click, farther is a rotate
 
 
 class MainWindow(QMainWindow):
@@ -42,6 +47,8 @@ class MainWindow(QMainWindow):
         self.mesh: Mesh | None = None
         self.mesh_path: Path | None = None
         self.material: Material | None = None
+        self.faces: FaceSelection | None = None
+        self._press_pos: tuple[int, int] | None = None
 
         self.setWindowTitle("fesolver - linear static FEA")
         self.resize(1280, 800)
@@ -49,6 +56,9 @@ class MainWindow(QMainWindow):
         self.plotter = QtInteractor(self, off_screen=off_screen)
         self.plotter.set_background("white")
         self.plotter.add_axes()
+        if self.plotter.iren is not None:       # None when off_screen (tests): no mouse there
+            self.plotter.iren.add_observer("LeftButtonPressEvent", self._on_left_press)
+            self.plotter.iren.add_observer("LeftButtonReleaseEvent", self._on_left_release)
 
         splitter = QSplitter(self)
         splitter.addWidget(self._build_side_panel())
@@ -91,7 +101,19 @@ class MainWindow(QMainWindow):
         form.addRow(self.material_info)
         lay.addWidget(mat)
 
-        # placeholders so the workflow order is visible; filled in by S3-S6
+        sel = QGroupBox("Selection", panel)
+        form = QFormLayout(sel)
+        self.selection_info = QLabel("Nothing selected", sel)
+        self.selection_info.setWordWrap(True)
+        self.selection_info.setToolTip("Click a face to select it. Shift-click adds or removes "
+                                       "a face. Click empty space or press Esc to clear.")
+        self.clear_button = QPushButton("Clear selection", sel)
+        self.clear_button.clicked.connect(self.clear_selection)
+        form.addRow(self.selection_info)
+        form.addRow(self.clear_button)
+        lay.addWidget(sel)
+
+        # placeholders so the workflow order is visible; filled in by S4-S6
         for title in ("Supports", "Loads", "Run", "Results"):
             box = QGroupBox(title, panel)
             QVBoxLayout(box).addWidget(QLabel("Coming soon", box))
@@ -111,6 +133,12 @@ class MainWindow(QMainWindow):
         quit_act.setShortcut(QKeySequence.StandardKey.Quit)
         quit_act.triggered.connect(self.close)
         file_menu.addAction(quit_act)
+
+        edit_menu = self.menuBar().addMenu("&Edit")
+        clear_act = QAction("&Clear selection", self)
+        clear_act.setShortcut(QKeySequence(Qt.Key.Key_Escape))
+        clear_act.triggered.connect(self.clear_selection)
+        edit_menu.addAction(clear_act)
 
     # ------------------------------------------------------------------------- state
     @property
@@ -142,8 +170,54 @@ class MainWindow(QMainWindow):
         self.plotter.clear()
         self.plotter.add_axes()
         show_mesh(self.plotter, mesh)
+        self.faces = FaceSelection(mesh)
+        self._update_selection_view()
         self.plotter.reset_camera()
         self.statusBar().showMessage(f"Loaded {path} ({self.unit_combo.currentText()})")
+
+    # ------------------------------------------------------------------------- picking
+    def selection(self) -> Selection:
+        """The faces picked so far, as `Selection.tri_ids` (empty before a mesh is loaded)."""
+        return Selection() if self.faces is None else self.faces.to_selection()
+
+    def pick_tri(self, tri_id: int | None, additive: bool = False) -> None:
+        """Apply one click on surface triangle `tri_id` (None = empty space)."""
+        if self.faces is None:
+            return
+        self.faces.pick(tri_id, additive)
+        self._update_selection_view()
+
+    def click_at(self, x: int, y: int, additive: bool = False) -> None:
+        """A click at VTK display pixel (x, y), measured from the bottom-left."""
+        if self.mesh is None:
+            return
+        self.pick_tri(pick_tri(self.plotter, x, y), additive)
+
+    def clear_selection(self) -> None:
+        if self.faces is not None:
+            self.faces.clear()
+            self._update_selection_view()
+
+    def _update_selection_view(self) -> None:
+        assert self.faces is not None and self.mesh is not None
+        highlight_tris(self.plotter, self.mesh, self.faces.tri_ids)
+        self.selection_info.setText(self.faces.summary())
+        self.plotter.render()
+
+    # pyvista hangs mouse-button observers on the interactor STYLE, so the first callback
+    # argument is the style; event position and modifiers come from the vtk interactor itself.
+    def _on_left_press(self, _style, _event) -> None:
+        self._press_pos = self.plotter.iren.interactor.GetEventPosition()
+
+    def _on_left_release(self, _style, _event) -> None:
+        start, self._press_pos = self._press_pos, None
+        if start is None:
+            return
+        iren = self.plotter.iren.interactor
+        x, y = iren.GetEventPosition()
+        if abs(x - start[0]) + abs(y - start[1]) > CLICK_TOLERANCE_PX:
+            return                              # it was a drag (camera rotate/pan), not a click
+        self.click_at(x, y, additive=bool(iren.GetShiftKey()))
 
     def _on_unit_changed(self, _unit: str) -> None:
         if self.mesh_path is not None:          # re-read so the geometry is in the new unit
