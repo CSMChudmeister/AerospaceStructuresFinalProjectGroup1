@@ -10,7 +10,7 @@
 - **Branch:** `feat/solver-element-stiffness`
 - **Skills Invoked:** `spec-driven-development`, `test-driven-development`, `incremental-implementation`, `doubt-driven-development`
 - **Exact Prompt:**
-  > I'm starting on task X1 from tasks/todo.md. Can you read spec/SPEC-solver.md, src/fesolver/core/types.py, and whatever is currently in src/fesolver/solver/ and tests/test_solver.py first? Make sure you use the workspace skills for spec/TDD and double-checking the numerics.
+  > I'm starting on task X1 from tasks/todo.md. Can you read spec/SPEC-solver.md, src/fesolver/core/types.py, and whatever is currently in src/fesolver/solver/ and tests/test_solver.py first? Make sure you use the workspace skills for spec/TDD and double checking the numerics.
 
   > Only build X1 right now (vectorized tet4 volumes, B matrices, and Ke matrices). Do not jump ahead to X2-X6 and don't edit types.py.
 
@@ -52,7 +52,7 @@ Run pytest and ruff check when done and let send the results to me
 - **Branch:** `feat/solver-assembly`
 - **Skills Invoked:** `spec-driven-development`, `test-driven-development`, `incremental-implementation`, `doubt-driven-development`
 - **Exact Prompt:**
-  > Moving on to task X2 from tasks/todo.md. Check spec/SPEC-solver.md, src/fesolver/core/types.py, and what we currently have in src/fesolver/solver/ (including tet4.py and static.py) and tests/test_solver.py first. use the workspace skills for spec/TDD and double-checking numbers.
+  > Moving on to task X2 from tasks/todo.md. Check spec/SPEC-solver.md, src/fesolver/core/types.py, and what we currently have in src/fesolver/solver/ (including tet4.py and static.py) and tests/test_solver.py first. use the workspace skills for spec/TDD and double checking numbers.
 
   > Only build X2 right now: assembling the vectorized tet4 Ke matrices into a global scipy.sparse stiffness matrix using COO to CSR format. do not jump ahead to X3-X6 and do not edit types.py.
 
@@ -100,19 +100,37 @@ Run pytest and ruff check when done and let send the results to me
   - Ran `pytest tests/test_solver.py -v` (29 passed: 20 X1/X2 + 9 new X3 tests), `pytest -q -m "not gui"` (46 passed, 1 xfailed), and `ruff check src tests` (clean). Verified 3D affine patch test to `< 1e-8`, analytical uniaxial tension with Poisson effect, pure shear, and non-zero prescribed displacements.
 - **Bugs Caught / Follow-up Iterations:**
   - Adversarial numerics review caught missing finiteness checks on reduced `rhs` and solved `u_free`, potential `uint64` wraparound if `fixed_dofs` bounds weren't checked before casting to `int64`, unnecessary sparse slicing when `len(fixed_dofs) == 0`, and pinning `use_umfpack=False` on `spsolve`. All fixes were folded in and re-tested; skipped cross-model review.
-  
+
 ---
 
 ## Task X4 — Reactions, Equilibrium Check & Singular-System Error
-- **Date:**
+- **Date:** 2026-12-12
 - **Branch:** `feat/solver-reactions`
-- **Skills Invoked:**
-- **Exact Prompt:**
-  >
+- **Skills Invoked:** `spec-driven-development`, `test-driven-development`, `incremental-implementation`, `doubt-driven-development`
+- **Prompt:**
+  > Now doing task X4 from tasks/todo.md. Read spec/SPEC-solver.md, src/fesolver/core/types.py, src/fesolver/solver/static.py, and tests/test_solver.py first, and use the workspace skills for spec/TDD and double-checking numbers.
+
+  > Only build X4 right now: computing nodal reaction forces, verifying global equilibrium, and raising a clear ValueError when the stiffness matrix is singular (missing or insufficient supports allowing rigid-body motion). Do not jump ahead to X5 (CG/benchmarks) or X6, and do not edit types.py.
+
+  > Confirm the following:
+  > - Computes reactions as R = K @ u - f, sets free DOFs strictly to 0.0 so reactions are only nonzero at fixed DOFs, and returns reactions shaped (N, 3) in Solution.
+  > - detects singular / under-constrained systems and raises a clear ValueError mentioning missing/insufficient supports and rigid-body motion. Watch out for SuperLU returning huge finite bad values or only emitting a MatrixRankWarning instead of raising an error. Make sure it catches 0 supports, fewer than 6 fixed DOFs on a 3D mesh and for cases with 6+ fixed DOFs that still allow rigid-body rotation/translation (ex. collinear fixed nodes or missing constraints along one axis). 
+  > Also adds unit tests in tests/test_solver.py using make_box_mesh and hand-built BoundaryConditions. Needs to check: 
+  > - Sum of reactions equals -sum(applied forces) to at least 1e-6 (plus moment equilibrium).
+  > - Reactions are strictly zero at all free DOFs.
+  > - A simple hand-calc reaction check (like uniaxial tension or a known total load on a fixed face).
+  > - ValueError is raised for an unconstrained mesh (no fixed DOFs), an under-constrained mesh (e.g. only 1 node fixed), and a mesh with 6+ fixed DOFs that still has a rigid-body mode (e.g. all fixed nodes on one line or only x/y fixed).
+
+  > Run pytest -q -m "not gui" and ruff check src tests when done and let me know what passed.
+
 - **Files Created / Modified:**
-- **Manual Engineering Verification:**
+  - `src/fesolver/solver/static.py`
+  - `tests/test_solver.py`
+- **Manual Verification:**
+  - Checked `static.py` to confirm reactions compute `R = K @ u - f`, verify free-DOF residuals before strictly zeroing free DOFs, check global force and moment equilibrium, and raise a clear `ValueError` for singular/under-constrained meshes.
+  - Ran `pytest tests/test_solver.py -v` (38 passed: 29 X1-X3 + 9 new X4 tests), `pytest -q -m "not gui"` (55 passed, 1 xfailed), and `ruff check src tests` (clean). Verified uniaxial tension hand-calc reaction, zero reactions on free DOFs, force/moment equilibrium, and `ValueError` on 0-support, <6 DOF, and 6+ DOF collinear/missing-axis rigid-body cases.
 - **Bugs Caught / Follow-up Iterations:**
-- **Commit:**
+  - Adversarial numerics review recommended switching from raw `spsolve` to Jacobi-equilibrated `splu` plus a 2-step inverse-iteration nullspace check (to catch singular/rigid-body modes without silent `MatrixRankWarning` or rejecting valid `nu = 0.499999` materials), adding a `|K||u|` cancellation bound and finiteness guards to equilibrium checks, and checking free-DOF solve residuals. All findings were folded in and re-tested; skipped cross-model review.
 
 ---
 

@@ -1,4 +1,4 @@
-"""Unit tests for the solver module (X1: tet4, X2: assembly, X3: Dirichlet + direct solve)."""
+"""Unit tests for the solver module (X1: tet4, X2: assembly, X3: Dirichlet + direct solve, X4: reactions + singularity)."""
 import dataclasses
 
 import numpy as np
@@ -855,5 +855,308 @@ def test_partition_dirichlet_no_fixed_dofs_and_unsorted_dofs():
             sp.csr_matrix((3, 4)),
             BoundaryConditions(np.empty(0, dtype=np.int64), np.empty(0), np.zeros(3)),
         )
+
+
+# ----------------------------------------------------------------------------- X4: Reactions + equilibrium + singularity
+def test_reactions_global_force_and_moment_equilibrium_and_zero_at_free_dofs():
+    mat = _steel()
+    lx, ly, lz = 1.0, 0.4, 0.2
+    mesh = make_box_mesh(nx=3, ny=2, nz=2, lx=lx, ly=ly, lz=lz)
+    n_dofs = 3 * mesh.n_nodes
+
+    # Fix x=0 face completely, plus apply asymmetric nodal forces (including a load on a fixed DOF)
+    x0_nodes = np.flatnonzero(np.isclose(mesh.nodes[:, 0], 0.0))
+    fixed_dofs = dofs_of(x0_nodes)
+    fixed_values = np.zeros(len(fixed_dofs), dtype=np.float64)
+
+    is_fixed = np.zeros(n_dofs, dtype=bool)
+    is_fixed[fixed_dofs] = True
+    free_dofs = np.flatnonzero(~is_fixed)
+
+    rng = np.random.default_rng(123)
+    force = np.zeros(n_dofs, dtype=np.float64)
+    xmax_nodes = np.flatnonzero(np.isclose(mesh.nodes[:, 0], lx))
+    force[3 * xmax_nodes + 0] = rng.uniform(500.0, 1500.0, size=len(xmax_nodes))
+    force[3 * xmax_nodes + 1] = rng.uniform(-400.0, 400.0, size=len(xmax_nodes))
+    force[3 * xmax_nodes + 2] = rng.uniform(-800.0, -200.0, size=len(xmax_nodes))
+    # Also apply a direct force on one fixed node to confirm R = K @ u - f accounts for it
+    force[3 * x0_nodes[0] + 0] = 250.0
+
+    bcs = BoundaryConditions(fixed_dofs=fixed_dofs, fixed_values=fixed_values, force=force)
+    sol = solve_static(mesh, mat, bcs)
+
+    assert sol.reactions.shape == (mesh.n_nodes, 3)
+    assert sol.reactions.dtype == np.float64
+    assert np.all(sol.reactions.ravel()[free_dofs] == 0.0)
+
+    force_3d = force.reshape(mesh.n_nodes, 3)
+    total_reaction = sol.reactions.sum(axis=0)
+    total_applied = force_3d.sum(axis=0)
+    np.testing.assert_allclose(total_reaction, -total_applied, rtol=1e-10, atol=1e-6)
+
+    # Moment equilibrium about an arbitrary reference point: sum(r x R) = -sum(r x f)
+    ref_point = np.array([0.3, -0.5, 0.7])
+    lever = mesh.nodes - ref_point[None, :]
+    reaction_moment = np.cross(lever, sol.reactions).sum(axis=0)
+    applied_moment = np.cross(lever, force_3d).sum(axis=0)
+    np.testing.assert_allclose(reaction_moment, -applied_moment, rtol=1e-10, atol=1e-6)
+
+
+def test_reactions_uniaxial_tension_hand_calc():
+    mat = _steel()
+    lx, ly, lz = 1.0, 0.2, 0.1
+    mesh = make_box_mesh(nx=4, ny=2, nz=2, lx=lx, ly=ly, lz=lz)
+
+    # Statically determinate roller supports on x=0 allowing free Poisson contraction
+    x0_nodes = np.flatnonzero(np.isclose(mesh.nodes[:, 0], 0.0))
+    origin_node = int(
+        np.flatnonzero(np.all(np.isclose(mesh.nodes, [0.0, 0.0, 0.0]), axis=1))[0]
+    )
+    y_edge_node = int(
+        np.flatnonzero(np.all(np.isclose(mesh.nodes, [0.0, ly, 0.0]), axis=1))[0]
+    )
+    fixed_dofs = np.unique(
+        np.concatenate(
+            [
+                3 * x0_nodes + 0,
+                np.array([3 * origin_node + 1, 3 * origin_node + 2, 3 * y_edge_node + 2]),
+            ]
+        )
+    )
+    fixed_values = np.zeros(len(fixed_dofs), dtype=np.float64)
+
+    sigma_0 = 100.0e6  # 100 MPa
+    total_axial_force = sigma_0 * ly * lz  # 2.0e6 N
+    tri_centers = mesh.nodes[mesh.surface_tris].mean(axis=1)
+    x_max_tris = np.isclose(tri_centers[:, 0], lx)
+    force = _consistent_face_traction_force(mesh, x_max_tris, np.array([sigma_0, 0.0, 0.0]))
+
+    bcs = BoundaryConditions(fixed_dofs=fixed_dofs, fixed_values=fixed_values, force=force)
+    sol = solve_static(mesh, mat, bcs)
+
+    is_fixed = np.zeros(3 * mesh.n_nodes, dtype=bool)
+    is_fixed[fixed_dofs] = True
+    free_dofs = np.flatnonzero(~is_fixed)
+    assert np.all(sol.reactions.ravel()[free_dofs] == 0.0)
+
+    # Hand calc: total reaction on x=0 face is -sigma_0 * A = -2.0e6 N in x, 0 in y and z
+    np.testing.assert_allclose(
+        sol.reactions[x0_nodes, 0].sum(), -total_axial_force, rtol=1e-10, atol=1e-6
+    )
+    np.testing.assert_allclose(sol.reactions.sum(axis=0), [-total_axial_force, 0.0, 0.0], atol=1e-6)
+
+
+def test_reactions_with_nonzero_prescribed_displacement_match_K_u_minus_f():
+    mat = _steel()
+    mesh = make_box_mesh(nx=2, ny=1, nz=1, lx=0.5, ly=0.25, lz=0.25)
+    n_dofs = 3 * mesh.n_nodes
+
+    x0_nodes = np.flatnonzero(np.isclose(mesh.nodes[:, 0], 0.0))
+    xmax_nodes = np.flatnonzero(np.isclose(mesh.nodes[:, 0], 0.5))
+    fixed_dofs = np.concatenate([dofs_of(x0_nodes), 3 * xmax_nodes + 0])
+    fixed_values = np.concatenate(
+        [np.zeros(3 * len(x0_nodes), dtype=np.float64), np.full(len(xmax_nodes), 2.5e-4)]
+    )
+    force = np.zeros(n_dofs, dtype=np.float64)
+    force[3 * xmax_nodes + 2] = -500.0
+
+    bcs = BoundaryConditions(fixed_dofs=fixed_dofs, fixed_values=fixed_values, force=force)
+    sol = solve_static(mesh, mat, bcs)
+
+    is_fixed = np.zeros(n_dofs, dtype=bool)
+    is_fixed[fixed_dofs] = True
+    free_dofs = np.flatnonzero(~is_fixed)
+    assert np.all(sol.reactions.ravel()[free_dofs] == 0.0)
+
+    # Exact hand calc for uniform axial stretch delta_x = 2.5e-4 on constrained bar?
+    # Note: x=0 has transverse fixed DOFs so Poisson contraction is restrained near x=0;
+    # still R = K @ u - f and global equilibrium hold identically.
+    K = assemble_stiffness(mesh, mat)
+    expected_r = (K @ sol.displacement.ravel() - force).copy()
+    expected_r[free_dofs] = 0.0
+    np.testing.assert_allclose(sol.reactions.ravel(), expected_r, atol=1e-9)
+    np.testing.assert_allclose(
+        sol.reactions.sum(axis=0), -force.reshape(mesh.n_nodes, 3).sum(axis=0), atol=1e-6
+    )
+
+
+def test_reactions_when_all_dofs_fixed():
+    mat = _steel()
+    mesh = make_box_mesh(nx=1, ny=1, nz=1, lx=0.2, ly=0.2, lz=0.2)
+    n_dofs = 3 * mesh.n_nodes
+    fixed_dofs = np.arange(n_dofs, dtype=np.int64)
+    rng = np.random.default_rng(7)
+    fixed_values = rng.uniform(-1e-4, 1e-4, size=n_dofs)
+    force = rng.uniform(-50.0, 50.0, size=n_dofs)
+
+    bcs = BoundaryConditions(fixed_dofs=fixed_dofs, fixed_values=fixed_values, force=force)
+    sol = solve_static(mesh, mat, bcs)
+
+    K = assemble_stiffness(mesh, mat)
+    expected_r = (K @ fixed_values - force).reshape(mesh.n_nodes, 3)
+    np.testing.assert_allclose(sol.reactions, expected_r, rtol=1e-12, atol=1e-9)
+    np.testing.assert_allclose(
+        sol.reactions.sum(axis=0), -force.reshape(mesh.n_nodes, 3).sum(axis=0), atol=1e-6
+    )
+
+
+def test_singular_unconstrained_mesh_raises_value_error():
+    mat = _steel()
+    mesh = make_box_mesh(nx=2, ny=2, nz=2, lx=0.5, ly=0.3, lz=0.2)
+    n_dofs = 3 * mesh.n_nodes
+
+    for force in (np.zeros(n_dofs), np.ones(n_dofs) * 100.0):
+        bcs = BoundaryConditions(
+            fixed_dofs=np.empty(0, dtype=np.int64),
+            fixed_values=np.empty(0, dtype=np.float64),
+            force=force,
+        )
+        with pytest.raises(ValueError, match="(?i)singular|support|rigid-body"):
+            solve_static(mesh, mat, bcs)
+
+
+def test_singular_underconstrained_fewer_than_six_dofs_raises_value_error():
+    mat = _steel()
+    mesh = make_box_mesh(nx=2, ny=2, nz=2, lx=0.5, ly=0.3, lz=0.2)
+    n_dofs = 3 * mesh.n_nodes
+
+    # Case 1: Only 1 node fixed (3 DOFs -> 3 rotational rigid-body modes remain)
+    bcs_one_node = BoundaryConditions(
+        fixed_dofs=dofs_of(np.array([0])),
+        fixed_values=np.zeros(3, dtype=np.float64),
+        force=np.zeros(n_dofs, dtype=np.float64),
+    )
+    with pytest.raises(ValueError, match="(?i)singular|support|rigid-body"):
+        solve_static(mesh, mat, bcs_one_node)
+
+    # Case 2: 5 fixed DOFs on non-collinear nodes (still < 6 rigid-body modes in 3D)
+    n_x00 = int(np.flatnonzero(np.all(np.isclose(mesh.nodes, [0.5, 0.0, 0.0]), axis=1))[0])
+    five_dofs = np.array([0, 1, 2, 3 * n_x00 + 1, 3 * n_x00 + 2], dtype=np.int64)
+    bcs_five_dofs = BoundaryConditions(
+        fixed_dofs=five_dofs,
+        fixed_values=np.zeros(5, dtype=np.float64),
+        force=np.zeros(n_dofs, dtype=np.float64),
+    )
+    with pytest.raises(ValueError, match="(?i)singular|support|rigid-body"):
+        solve_static(mesh, mat, bcs_five_dofs)
+
+
+def test_singular_six_plus_fixed_dofs_with_rigid_body_mode_raises_value_error():
+    mat = _steel()
+    mesh = make_box_mesh(nx=2, ny=2, nz=2, lx=0.5, ly=0.3, lz=0.2)
+    n_dofs = 3 * mesh.n_nodes
+
+    # Case 1: 9 fixed DOFs (3 collinear nodes along y=0, z=0) -> rotation about x-axis is free
+    edge_nodes = np.flatnonzero(
+        np.isclose(mesh.nodes[:, 1], 0.0) & np.isclose(mesh.nodes[:, 2], 0.0)
+    )
+    assert len(edge_nodes) == 3
+    collinear_dofs = dofs_of(edge_nodes)
+    assert len(collinear_dofs) >= 6
+
+    # Test with both zero load and a non-zero torque-like load exciting the free rotation
+    torque_force = np.zeros(n_dofs, dtype=np.float64)
+    top_node = int(np.flatnonzero(np.all(np.isclose(mesh.nodes, [0.5, 0.3, 0.2]), axis=1))[0])
+    torque_force[3 * top_node + 2] = 100.0
+    for force in (np.zeros(n_dofs), torque_force):
+        bcs_collinear = BoundaryConditions(
+            fixed_dofs=collinear_dofs,
+            fixed_values=np.zeros(len(collinear_dofs), dtype=np.float64),
+            force=force,
+        )
+        with pytest.raises(ValueError, match="(?i)singular|support|rigid-body"):
+            solve_static(mesh, mat, bcs_collinear)
+
+    # Case 2: 18 fixed DOFs on x=0 face (only x and y fixed, z free) -> rigid translation in z
+    x0_nodes = np.flatnonzero(np.isclose(mesh.nodes[:, 0], 0.0))
+    xy_only_dofs = np.sort(np.concatenate([3 * x0_nodes + 0, 3 * x0_nodes + 1]))
+    assert len(xy_only_dofs) >= 6
+    z_force = np.zeros(n_dofs, dtype=np.float64)
+    z_force[3 * top_node + 2] = -100.0
+    for force in (np.zeros(n_dofs), z_force):
+        bcs_xy_only = BoundaryConditions(
+            fixed_dofs=xy_only_dofs,
+            fixed_values=np.zeros(len(xy_only_dofs), dtype=np.float64),
+            force=force,
+        )
+        with pytest.raises(ValueError, match="(?i)singular|support|rigid-body"):
+            solve_static(mesh, mat, bcs_xy_only)
+
+
+def test_singular_orphan_node_and_disconnected_component_raise_value_error():
+    mat = _steel()
+    # Orphan node with free DOFs
+    nodes, elements = _unit_tet()
+    orphan_nodes = np.vstack([nodes, [2.0, 2.0, 2.0]])
+    orphan_mesh = Mesh.from_tets(orphan_nodes, elements)
+    bcs_orphan = BoundaryConditions(
+        fixed_dofs=dofs_of(np.array([0, 1, 2, 3])),
+        fixed_values=np.zeros(12, dtype=np.float64),
+        force=np.zeros(3 * orphan_mesh.n_nodes, dtype=np.float64),
+    )
+    with pytest.raises(ValueError, match="(?i)singular|support|rigid-body"):
+        solve_static(orphan_mesh, mat, bcs_orphan)
+
+    # Two disconnected boxes where only the first box is constrained
+    box_a = make_box_mesh(nx=1, ny=1, nz=1, lx=0.2, ly=0.2, lz=0.2)
+    box_b = make_box_mesh(nx=1, ny=1, nz=1, lx=0.2, ly=0.2, lz=0.2)
+    combined_nodes = np.vstack([box_a.nodes, box_b.nodes + np.array([1.0, 0.0, 0.0])])
+    combined_elems = np.vstack([box_a.elements, box_b.elements + box_a.n_nodes])
+    disc_mesh = Mesh.from_tets(combined_nodes, combined_elems)
+    bcs_disc = BoundaryConditions(
+        fixed_dofs=dofs_of(np.arange(box_a.n_nodes)),
+        fixed_values=np.zeros(3 * box_a.n_nodes, dtype=np.float64),
+        force=np.zeros(3 * disc_mesh.n_nodes, dtype=np.float64),
+    )
+    with pytest.raises(ValueError, match="(?i)singular|support|rigid-body"):
+        solve_static(disc_mesh, mat, bcs_disc)
+
+    # Empty elements with free DOFs
+    empty_elems_mesh = Mesh(
+        nodes=nodes,
+        elements=np.empty((0, 4), dtype=np.int64),
+        surface_tris=np.empty((0, 3), dtype=np.int64),
+    )
+    with pytest.raises(ValueError, match="(?i)singular|rigid-body"):
+        solve_static(
+            empty_elems_mesh,
+            mat,
+            BoundaryConditions(dofs_of(np.array([0, 1])), np.zeros(6), np.zeros(12)),
+        )
+
+
+def test_prescribed_rigid_translation_and_near_incompressible_material_solve_cleanly():
+    # 1. Pure rigid-body translation prescribed on clamped face -> R = K @ u is ~0 noise, must not fail
+    steel = _steel()
+    mesh = make_box_mesh(nx=2, ny=2, nz=2, lx=0.5, ly=0.3, lz=0.2)
+    x0_nodes = np.flatnonzero(np.isclose(mesh.nodes[:, 0], 0.0))
+    fixed_dofs = dofs_of(x0_nodes)
+    shift = np.tile(np.array([1.0, -0.5, 0.25]), len(x0_nodes))
+    bcs_shift = BoundaryConditions(
+        fixed_dofs=fixed_dofs,
+        fixed_values=shift,
+        force=np.zeros(3 * mesh.n_nodes, dtype=np.float64),
+    )
+    sol_shift = solve_static(mesh, steel, bcs_shift)
+    expected_u = np.tile(np.array([1.0, -0.5, 0.25]), (mesh.n_nodes, 1))
+    np.testing.assert_allclose(sol_shift.displacement, expected_u, atol=1e-12)
+    np.testing.assert_allclose(sol_shift.reactions, 0.0, atol=1e-3)
+
+    # 2. Near-incompressible valid material (nu=0.499999) with full x=0 clamp must not false-trigger singular
+    rubber = Material(name="NearIncompressible", youngs_modulus=1e6, poissons_ratio=0.499999, density=1000.0)
+    force = np.zeros(3 * mesh.n_nodes, dtype=np.float64)
+    xmax_nodes = np.flatnonzero(np.isclose(mesh.nodes[:, 0], 0.5))
+    force[3 * xmax_nodes + 0] = 10.0
+    bcs_rubber = BoundaryConditions(
+        fixed_dofs=fixed_dofs,
+        fixed_values=np.zeros(len(fixed_dofs), dtype=np.float64),
+        force=force,
+    )
+    sol_rubber = solve_static(mesh, rubber, bcs_rubber)
+    np.testing.assert_allclose(
+        sol_rubber.reactions.sum(axis=0), [-10.0 * len(xmax_nodes), 0.0, 0.0], atol=1e-6
+    )
+
+
 
 

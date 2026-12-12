@@ -17,6 +17,13 @@ from fesolver.core.types import (
 )
 from fesolver.solver.assembly import assemble_stiffness
 
+# Thresholds for detecting singular systems (rigid-body modes) via Jacobi-equilibrated
+# SuperLU factorization + inverse-iteration nullspace verification.
+_SINGULAR_PIVOT_RTOL = 1e-10
+_SINGULAR_NULL_RESIDUAL_RTOL = 1e-12
+# Cancellation tolerance relative to sum(|K| @ |u|) for rigid-body-like prescribed shifts.
+_EQUIL_KU_RTOL = 1e-11
+
 
 def _validate_real_1d(
     arr_like: object, name: str, expected_len: int | None = None
@@ -107,19 +114,144 @@ def _partition_dirichlet(
     return K_ff, rhs, free_dofs, u_full
 
 
+def _has_near_null_mode(K_eq: sp.csc_matrix, lu: spla.SuperLU) -> bool:
+    """Detect whether equilibrated K_eq has a rigid-body null vector via 2-step inverse iteration."""
+    rng = np.random.default_rng(0)
+    v = rng.standard_normal(K_eq.shape[0])
+    for _ in range(2):
+        v = np.asarray(lu.solve(v), dtype=np.float64).reshape(-1)
+        if not np.all(np.isfinite(v)):
+            return True
+        norm_v = float(np.linalg.norm(v))
+        if norm_v == 0.0:
+            return True
+        v = v / norm_v
+    residual_norm = float(np.linalg.norm(K_eq @ v))
+    return not np.isfinite(residual_norm) or residual_norm <= _SINGULAR_NULL_RESIDUAL_RTOL
+
+
+def _solve_direct(K_ff: sp.csr_matrix, rhs: FloatArray) -> FloatArray:
+    """Factorize and solve K_ff u_f = rhs with Jacobi-equilibrated SuperLU, rejecting singular systems."""
+    if K_ff.shape[0] == 0:
+        return np.empty(0, dtype=np.float64)
+
+    diag = np.asarray(K_ff.diagonal(), dtype=np.float64)
+    if not np.all(np.isfinite(diag)) or np.any(diag <= 0.0):
+        raise ValueError(
+            "Stiffness matrix is singular: unconstrained or zero-stiffness free DOF "
+            "detected (missing or insufficient supports allowing rigid-body motion)."
+        )
+
+    inv_sqrt = 1.0 / np.sqrt(diag)
+    if not np.all(np.isfinite(inv_sqrt)):
+        raise ValueError("Stiffness diagonal scaling overflowed to non-finite values.")
+    D = sp.diags(inv_sqrt)
+    K_eq = (D @ K_ff @ D).tocsc()
+
+    try:
+        lu = spla.splu(K_eq)
+    except RuntimeError as exc:
+        if "singular" in str(exc).lower():
+            raise ValueError(
+                "Stiffness matrix is singular (missing or insufficient supports allowing "
+                "rigid-body motion)."
+            ) from exc
+        raise
+
+    u_diag = np.abs(lu.U.diagonal())
+    max_pivot = float(np.max(u_diag))
+    min_pivot = float(np.min(u_diag))
+    if not np.isfinite(max_pivot) or not np.isfinite(min_pivot):
+        raise ValueError("SuperLU factorization produced non-finite diagonal pivots.")
+    if max_pivot == 0.0 or (
+        min_pivot <= _SINGULAR_PIVOT_RTOL * max_pivot and _has_near_null_mode(K_eq, lu)
+    ):
+        raise ValueError(
+            "Stiffness matrix is singular or nearly singular: missing or insufficient "
+            "supports allow rigid-body motion."
+        )
+
+    y = np.asarray(lu.solve(inv_sqrt * rhs), dtype=np.float64).reshape(-1)
+    u_free = inv_sqrt * y
+    if not np.all(np.isfinite(u_free)):
+        raise ValueError(
+            "Linear solve produced non-finite displacements (overflow from extreme "
+            "loads/stiffness or singular system)."
+        )
+    return u_free
+
+
+def _verify_global_equilibrium(
+    nodes: FloatArray,
+    reactions: FloatArray,
+    force: FloatArray,
+    *,
+    ku_abs_sum: float = 0.0,
+    rtol: float = 1e-6,
+) -> None:
+    """Verify global force and moment equilibrium: sum(R + f) == 0 and sum(r x (R + f)) == 0."""
+    if len(nodes) == 0:
+        return
+    if not np.isfinite(ku_abs_sum):
+        raise ValueError("Global equilibrium scale calculation produced non-finite values.")
+
+    nodes_f64 = np.asarray(nodes, dtype=np.float64)
+    residual = reactions + force
+    if not np.all(np.isfinite(residual)):
+        raise ValueError("Global equilibrium residual produced non-finite values.")
+
+    force_scale = float(np.sum(np.abs(reactions)) + np.sum(np.abs(force)))
+    if not np.isfinite(force_scale):
+        raise ValueError("Global equilibrium force scale overflowed to non-finite values.")
+
+    force_tol = rtol * force_scale + _EQUIL_KU_RTOL * ku_abs_sum
+    if not np.isfinite(force_tol):
+        raise ValueError("Global equilibrium force tolerance overflowed to non-finite values.")
+    if force_tol == 0.0:
+        return
+
+    net_force = np.sum(residual, axis=0)
+    net_force_norm = float(np.linalg.norm(net_force))
+    if not np.isfinite(net_force_norm) or net_force_norm > force_tol:
+        raise ValueError(
+            "Global force equilibrium check failed after solve "
+            f"(||sum(R + f)||={net_force_norm:.3e}, tol={force_tol:.3e})."
+        )
+
+    lever = nodes_f64 - np.mean(nodes_f64, axis=0, keepdims=True)
+    max_lever = float(np.max(np.linalg.norm(lever, axis=1)))
+    moment_tol = max_lever * force_tol
+    if not np.isfinite(max_lever) or not np.isfinite(moment_tol):
+        raise ValueError("Global equilibrium moment tolerance overflowed to non-finite values.")
+    if moment_tol > 0.0:
+        net_moment = np.sum(np.cross(lever, residual), axis=0)
+        net_moment_norm = float(np.linalg.norm(net_moment))
+        if not np.isfinite(net_moment_norm) or net_moment_norm > moment_tol:
+            raise ValueError(
+                "Global moment equilibrium check failed after solve "
+                f"(||sum(r x (R + f))||={net_moment_norm:.3e}, tol={moment_tol:.3e})."
+            )
+
+
 def solve_static(mesh: Mesh, material: Material, bcs: BoundaryConditions, *,
                  method: Literal["direct", "cg"] = "direct") -> Solution:
     """Assemble sparse K (vectorised tet4 stiffness, COO->CSR), eliminate Dirichlet DOFs,
-    and solve the reduced linear system.
+    solve the reduced linear system, and compute nodal reaction forces.
 
     Args:
         mesh: Volume tet4 mesh with nodes of shape (N, 3) in metres.
         material: Linear-elastic material in SI units.
         bcs: DOF-level fixed_dofs (F,), fixed_values (F,) in m, and force (3N,) in N.
-        method: Linear solver ("direct" via SuperLU spsolve; "cg" reserved for task X5).
+        method: Linear solver ("direct" via SuperLU splu; "cg" reserved for task X5).
 
     Returns:
-        Solution with displacement of shape (N, 3) in m and reactions placeholder of shape (N, 3) in N.
+        Solution with displacement of shape (N, 3) in m and reactions of shape (N, 3) in N
+        (strictly zero at all free DOFs).
+
+    Raises:
+        ValueError: If inputs are invalid, if the system is singular due to missing or
+            insufficient supports allowing rigid-body motion, or if global equilibrium fails.
+        NotImplementedError: If `method='cg'` (task X5).
     """
     if method == "cg":
         raise NotImplementedError("CG solver (method='cg') is not implemented yet (task X5).")
@@ -129,16 +261,60 @@ def solve_static(mesh: Mesh, material: Material, bcs: BoundaryConditions, *,
     K = assemble_stiffness(mesh, material)
     K_ff, rhs, free_dofs, u_full = _partition_dirichlet(K, bcs)
 
+    n_dofs = K.shape[0]
+    n_fixed = n_dofs - len(free_dofs)
+    force = np.asarray(bcs.force, dtype=np.float64)
+
     if len(free_dofs) > 0:
-        u_free = np.asarray(
-            spla.spsolve(K_ff, rhs, use_umfpack=False), dtype=np.float64
-        ).reshape(-1)
-        if not np.all(np.isfinite(u_free)):
-            raise ValueError("Linear solve produced non-finite displacements.")
-        u_full[free_dofs] = u_free
+        if mesh.n_elements == 0:
+            raise ValueError(
+                "Stiffness matrix is singular: mesh has no elements and unconstrained "
+                "free DOFs allow rigid-body motion."
+            )
+        if n_fixed < 6:
+            raise ValueError(
+                f"Stiffness matrix is singular due to missing or insufficient supports: "
+                f"{n_fixed} fixed DOF(s) cannot restrain all 6 rigid-body motion modes in 3D."
+            )
+        u_full[free_dofs] = _solve_direct(K_ff, rhs)
 
     n_nodes = mesh.n_nodes
+    ku = K @ u_full
+    if not np.all(np.isfinite(ku)):
+        raise ValueError("Stiffness-displacement product produced non-finite values.")
+
+    K_abs = sp.csr_matrix((np.abs(K.data), K.indices, K.indptr), shape=K.shape)
+    ku_abs_vec = K_abs @ np.abs(u_full)
+    ku_abs_sum = float(np.sum(ku_abs_vec))
+    if not np.all(np.isfinite(ku_abs_vec)) or not np.isfinite(ku_abs_sum):
+        raise ValueError("Stiffness-displacement magnitude bound overflowed to non-finite values.")
+
+    r_full = ku - force
+    if not np.all(np.isfinite(r_full)):
+        raise ValueError("Reaction force calculation produced non-finite values.")
+
+    if len(free_dofs) > 0:
+        free_res_norm = float(np.linalg.norm(r_full[free_dofs]))
+        free_scale = float(
+            np.linalg.norm(ku_abs_vec[free_dofs]) + np.linalg.norm(force[free_dofs])
+        )
+        if not np.isfinite(free_res_norm) or not np.isfinite(free_scale):
+            raise ValueError("Free-DOF equilibrium residual overflowed to non-finite values.")
+        if free_scale > 0.0 and free_res_norm > 1e-6 * free_scale:
+            raise ValueError(
+                "Linear solve failed free-DOF equilibrium check "
+                f"(||K_ff u_f - rhs||={free_res_norm:.3e}, scale={free_scale:.3e})."
+            )
+
+    r_full[free_dofs] = 0.0
+
+    displacement = u_full.reshape(n_nodes, 3)
+    reactions = r_full.reshape(n_nodes, 3)
+    _verify_global_equilibrium(
+        mesh.nodes, reactions, force.reshape(n_nodes, 3), ku_abs_sum=ku_abs_sum
+    )
+
     return Solution(
-        displacement=u_full.reshape(n_nodes, 3),
-        reactions=np.zeros((n_nodes, 3), dtype=np.float64),
+        displacement=displacement,
+        reactions=reactions,
     )
