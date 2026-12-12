@@ -1,13 +1,14 @@
-"""Unit tests for the solver module (X1: tet4 element kinematics/stiffness, X2: COO->CSR assembly)."""
+"""Unit tests for the solver module (X1: tet4, X2: assembly, X3: Dirichlet + direct solve)."""
 import dataclasses
 
 import numpy as np
 import pytest
 import scipy.sparse as sp
 
-from fesolver.core.mesh_utils import tet_volumes
-from fesolver.core.types import Material, Mesh, dofs_of
+from fesolver.core.mesh_utils import tet_volumes, tri_areas_normals
+from fesolver.core.types import BoundaryConditions, Material, Mesh, Solution, dofs_of
 from fesolver.solver.assembly import assemble_stiffness
+from fesolver.solver.static import solve_static
 from fesolver.solver.tet4 import tet4_stiffness, tet4_volumes_and_B
 from fesolver.testing import make_box_mesh
 
@@ -469,5 +470,390 @@ def test_assemble_stiffness_accepts_int32_connectivity():
         assemble_stiffness(mesh_i32, mat).toarray(),
         assemble_stiffness(mesh, mat).toarray(),
     )
+
+
+# ----------------------------------------------------------------------------- X3: Dirichlet + direct solve
+def _consistent_face_traction_force(
+    mesh: Mesh, tri_mask: np.ndarray, traction: np.ndarray
+) -> np.ndarray:
+    """Distribute constant surface traction (3,) evenly to each triangle's 3 vertices."""
+    selected_tris = mesh.surface_tris[tri_mask]
+    areas, _ = tri_areas_normals(mesh.nodes, selected_tris)
+    tri_forces = areas[:, None] * traction[None, :] / 3.0  # (T_sel, 3)
+    f = np.zeros((mesh.n_nodes, 3), dtype=np.float64)
+    for local_v in range(3):
+        np.add.at(f, selected_tris[:, local_v], tri_forces)
+    return f.ravel()
+
+
+def test_patch_test_3d_linear_displacement_field():
+    mat = _steel()
+    lx, ly, lz = 1.2, 0.8, 0.6
+    mesh = make_box_mesh(nx=3, ny=3, nz=3, lx=lx, ly=ly, lz=lz)
+
+    # Identify boundary vs strictly interior nodes
+    boundary_nodes = np.unique(mesh.surface_tris.ravel())
+    is_boundary = np.zeros(mesh.n_nodes, dtype=bool)
+    is_boundary[boundary_nodes] = True
+    interior_nodes = np.flatnonzero(~is_boundary)
+    assert len(interior_nodes) == 8  # (3-1)^3 interior nodes
+
+    # General 3D affine displacement field u(x) = u0 + G @ x
+    u0 = np.array([2.0e-3, -1.0e-3, 3.0e-3], dtype=np.float64)
+    grad_u = np.array(
+        [
+            [1.0e-3, 2.0e-3, -1.0e-3],
+            [-1.5e-3, 0.5e-3, 2.5e-3],
+            [2.0e-3, -2.0e-3, -0.8e-3],
+        ],
+        dtype=np.float64,
+    )
+    u_exact = u0[None, :] + mesh.nodes @ grad_u.T  # (N, 3)
+
+    fixed_dofs = dofs_of(boundary_nodes)
+    fixed_values = u_exact[boundary_nodes].ravel()
+    force = np.zeros(3 * mesh.n_nodes, dtype=np.float64)
+    bcs = BoundaryConditions(fixed_dofs=fixed_dofs, fixed_values=fixed_values, force=force)
+
+    sol = solve_static(mesh, mat, bcs)
+
+    assert isinstance(sol, Solution)
+    assert sol.displacement.shape == (mesh.n_nodes, 3)
+    assert sol.displacement.dtype == np.float64
+    assert sol.reactions.shape == (mesh.n_nodes, 3)
+
+    np.testing.assert_allclose(sol.displacement[boundary_nodes], u_exact[boundary_nodes], atol=1e-15)
+    np.testing.assert_allclose(sol.displacement[interior_nodes], u_exact[interior_nodes], atol=1e-8)
+    np.testing.assert_allclose(sol.displacement, u_exact, atol=1e-12)
+
+
+def test_uniaxial_tension_matches_analytical_displacement_with_poisson_effect():
+    mat = _steel()
+    lx, ly, lz = 1.0, 0.2, 0.1
+    mesh = make_box_mesh(nx=4, ny=2, nz=2, lx=lx, ly=ly, lz=lz)
+
+    # Minimal statically-determinate roller supports on x=0 allowing free Poisson contraction
+    x0_nodes = np.flatnonzero(np.isclose(mesh.nodes[:, 0], 0.0))
+    origin_node = int(
+        np.flatnonzero(np.all(np.isclose(mesh.nodes, [0.0, 0.0, 0.0]), axis=1))[0]
+    )
+    y_edge_node = int(
+        np.flatnonzero(np.all(np.isclose(mesh.nodes, [0.0, ly, 0.0]), axis=1))[0]
+    )
+    fixed_dofs = np.unique(
+        np.concatenate(
+            [
+                3 * x0_nodes + 0,
+                np.array([3 * origin_node + 1, 3 * origin_node + 2, 3 * y_edge_node + 2]),
+            ]
+        )
+    )
+    fixed_values = np.zeros(len(fixed_dofs), dtype=np.float64)
+
+    sigma_0 = 100.0e6  # 100 MPa uniform axial traction on x = lx
+    tri_centers = mesh.nodes[mesh.surface_tris].mean(axis=1)
+    x_max_tris = np.isclose(tri_centers[:, 0], lx)
+    force = _consistent_face_traction_force(mesh, x_max_tris, np.array([sigma_0, 0.0, 0.0]))
+
+    bcs = BoundaryConditions(fixed_dofs=fixed_dofs, fixed_values=fixed_values, force=force)
+    sol = solve_static(mesh, mat, bcs)
+
+    eps_xx = sigma_0 / mat.youngs_modulus
+    eps_lat = -mat.poissons_ratio * eps_xx
+    expected_u = np.column_stack(
+        [
+            eps_xx * mesh.nodes[:, 0],
+            eps_lat * mesh.nodes[:, 1],
+            eps_lat * mesh.nodes[:, 2],
+        ]
+    )
+    np.testing.assert_allclose(sol.displacement, expected_u, rtol=1e-10, atol=1e-14)
+
+
+def test_pure_shear_matches_analytical_displacement():
+    mat = _steel()
+    lx, ly, lz = 0.6, 0.4, 0.2
+    mesh = make_box_mesh(nx=3, ny=2, nz=2, lx=lx, ly=ly, lz=lz)
+
+    # Minimal 6-DOF support compatible with u_x = gamma_0 * y, u_y = 0, u_z = 0
+    n_000 = int(np.flatnonzero(np.all(np.isclose(mesh.nodes, [0.0, 0.0, 0.0]), axis=1))[0])
+    n_x00 = int(np.flatnonzero(np.all(np.isclose(mesh.nodes, [lx, 0.0, 0.0]), axis=1))[0])
+    n_00z = int(np.flatnonzero(np.all(np.isclose(mesh.nodes, [0.0, 0.0, lz]), axis=1))[0])
+    fixed_dofs = np.array(
+        [
+            3 * n_000 + 0,
+            3 * n_000 + 1,
+            3 * n_000 + 2,
+            3 * n_x00 + 1,
+            3 * n_x00 + 2,
+            3 * n_00z + 1,
+        ],
+        dtype=np.int64,
+    )
+    fixed_values = np.zeros(len(fixed_dofs), dtype=np.float64)
+
+    gamma_0 = 1.0e-3
+    shear_modulus = mat.youngs_modulus / (2.0 * (1.0 + mat.poissons_ratio))
+    tau_0 = shear_modulus * gamma_0
+
+    tri_centers = mesh.nodes[mesh.surface_tris].mean(axis=1)
+    force = (
+        _consistent_face_traction_force(
+            mesh, np.isclose(tri_centers[:, 0], 0.0), np.array([0.0, -tau_0, 0.0])
+        )
+        + _consistent_face_traction_force(
+            mesh, np.isclose(tri_centers[:, 0], lx), np.array([0.0, tau_0, 0.0])
+        )
+        + _consistent_face_traction_force(
+            mesh, np.isclose(tri_centers[:, 1], 0.0), np.array([-tau_0, 0.0, 0.0])
+        )
+        + _consistent_face_traction_force(
+            mesh, np.isclose(tri_centers[:, 1], ly), np.array([tau_0, 0.0, 0.0])
+        )
+    )
+
+    bcs = BoundaryConditions(fixed_dofs=fixed_dofs, fixed_values=fixed_values, force=force)
+    sol = solve_static(mesh, mat, bcs)
+
+    expected_u = np.column_stack(
+        [
+            gamma_0 * mesh.nodes[:, 1],
+            np.zeros(mesh.n_nodes, dtype=np.float64),
+            np.zeros(mesh.n_nodes, dtype=np.float64),
+        ]
+    )
+    np.testing.assert_allclose(sol.displacement, expected_u, rtol=1e-10, atol=1e-14)
+
+
+def test_nonzero_prescribed_displacement_with_force_satisfies_partitioned_equilibrium():
+    mat = _steel()
+    mesh = make_box_mesh(nx=2, ny=1, nz=1, lx=0.5, ly=0.25, lz=0.25)
+    n_dofs = 3 * mesh.n_nodes
+
+    x0_nodes = np.flatnonzero(np.isclose(mesh.nodes[:, 0], 0.0))
+    xmax_nodes = np.flatnonzero(np.isclose(mesh.nodes[:, 0], 0.5))
+
+    # Fix x=0 to zero and x=0.5 x-DOFs to non-zero prescribed elongation, plus apply transverse force
+    fixed_dofs = np.concatenate([dofs_of(x0_nodes), 3 * xmax_nodes + 0])
+    fixed_values = np.concatenate(
+        [np.zeros(3 * len(x0_nodes), dtype=np.float64), np.full(len(xmax_nodes), 2.5e-4)]
+    )
+    force = np.zeros(n_dofs, dtype=np.float64)
+    force[3 * xmax_nodes + 2] = -500.0
+
+    bcs = BoundaryConditions(fixed_dofs=fixed_dofs, fixed_values=fixed_values, force=force)
+    sol = solve_static(mesh, mat, bcs)
+
+    u_flat = sol.displacement.ravel()
+    np.testing.assert_allclose(u_flat[fixed_dofs], fixed_values, atol=1e-15)
+
+    is_fixed = np.zeros(n_dofs, dtype=bool)
+    is_fixed[fixed_dofs] = True
+    free_dofs = np.flatnonzero(~is_fixed)
+
+    K = assemble_stiffness(mesh, mat)
+    residual_free = (K @ u_flat)[free_dofs] - force[free_dofs]
+    np.testing.assert_allclose(residual_free, 0.0, atol=1e-8)
+
+
+def test_all_dofs_fixed_edge_case():
+    mat = _steel()
+    mesh = make_box_mesh(nx=1, ny=1, nz=1, lx=0.2, ly=0.2, lz=0.2)
+    n_dofs = 3 * mesh.n_nodes
+
+    fixed_dofs = np.arange(n_dofs, dtype=np.int64)
+    rng = np.random.default_rng(42)
+    fixed_values = rng.uniform(-1e-3, 1e-3, size=n_dofs)
+    force = rng.uniform(-100.0, 100.0, size=n_dofs)
+
+    bcs = BoundaryConditions(fixed_dofs=fixed_dofs, fixed_values=fixed_values, force=force)
+    sol = solve_static(mesh, mat, bcs)
+
+    assert sol.displacement.shape == (mesh.n_nodes, 3)
+    assert sol.reactions.shape == (mesh.n_nodes, 3)
+    np.testing.assert_array_equal(sol.displacement, fixed_values.reshape(mesh.n_nodes, 3))
+
+
+def test_empty_mesh_all_dofs_fixed_edge_case():
+    mat = _steel()
+    empty_mesh = Mesh(
+        nodes=np.empty((0, 3), dtype=np.float64),
+        elements=np.empty((0, 4), dtype=np.int64),
+        surface_tris=np.empty((0, 3), dtype=np.int64),
+    )
+    bcs = BoundaryConditions(
+        fixed_dofs=np.empty(0, dtype=np.int64),
+        fixed_values=np.empty(0, dtype=np.float64),
+        force=np.empty(0, dtype=np.float64),
+    )
+    sol = solve_static(empty_mesh, mat, bcs)
+    assert sol.displacement.shape == (0, 3)
+    assert sol.reactions.shape == (0, 3)
+
+
+def test_partitioned_K_ff_remains_exact_symmetric():
+    from fesolver.solver.static import _partition_dirichlet
+
+    mat = _steel()
+    mesh = make_box_mesh(nx=2, ny=2, nz=2, lx=0.5, ly=0.4, lz=0.3)
+    K = assemble_stiffness(mesh, mat)
+    x0_nodes = np.flatnonzero(np.isclose(mesh.nodes[:, 0], 0.0))
+    fixed_dofs = dofs_of(x0_nodes)
+    bcs = BoundaryConditions(
+        fixed_dofs=fixed_dofs,
+        fixed_values=np.full(len(fixed_dofs), 1e-4, dtype=np.float64),
+        force=np.zeros(3 * mesh.n_nodes, dtype=np.float64),
+    )
+
+    K_ff, rhs, free_dofs, u_full = _partition_dirichlet(K, bcs)
+    assert isinstance(K_ff, sp.csr_matrix)
+    assert K_ff.shape == (len(free_dofs), len(free_dofs))
+    assert (K_ff - K_ff.T).nnz == 0
+    assert rhs.shape == (len(free_dofs),)
+    assert u_full.shape == (3 * mesh.n_nodes,)
+
+
+def test_solve_static_validates_bcs_and_method():
+    mat = _steel()
+    mesh = make_box_mesh(nx=1, ny=1, nz=1, lx=0.2, ly=0.2, lz=0.2)
+    n_dofs = 3 * mesh.n_nodes
+    valid_fixed = np.array([0, 1, 2], dtype=np.int64)
+    valid_vals = np.zeros(3, dtype=np.float64)
+    valid_force = np.zeros(n_dofs, dtype=np.float64)
+
+    with pytest.raises(NotImplementedError):
+        solve_static(
+            mesh, mat, BoundaryConditions(valid_fixed, valid_vals, valid_force), method="cg"
+        )
+
+    with pytest.raises(ValueError, match="method"):
+        solve_static(
+            mesh,
+            mat,
+            BoundaryConditions(valid_fixed, valid_vals, valid_force),
+            method="gmres",  # type: ignore[arg-type]
+        )
+
+    # Duplicate fixed DOFs
+    with pytest.raises(ValueError, match="unique"):
+        solve_static(
+            mesh,
+            mat,
+            BoundaryConditions(np.array([0, 0, 1], dtype=np.int64), valid_vals, valid_force),
+        )
+
+    # Out-of-range fixed DOFs
+    with pytest.raises(ValueError):
+        solve_static(
+            mesh,
+            mat,
+            BoundaryConditions(np.array([0, 1, n_dofs], dtype=np.int64), valid_vals, valid_force),
+        )
+    with pytest.raises(ValueError):
+        solve_static(
+            mesh,
+            mat,
+            BoundaryConditions(np.array([-1, 0, 1], dtype=np.int64), valid_vals, valid_force),
+        )
+
+    # Mismatched lengths
+    with pytest.raises(ValueError):
+        solve_static(
+            mesh,
+            mat,
+            BoundaryConditions(valid_fixed, np.zeros(2, dtype=np.float64), valid_force),
+        )
+    with pytest.raises(ValueError):
+        solve_static(
+            mesh,
+            mat,
+            BoundaryConditions(valid_fixed, valid_vals, np.zeros(n_dofs - 1, dtype=np.float64)),
+        )
+
+    # Non-finite values
+    bad_vals = valid_vals.copy()
+    bad_vals[0] = np.nan
+    with pytest.raises(ValueError):
+        solve_static(mesh, mat, BoundaryConditions(valid_fixed, bad_vals, valid_force))
+
+    bad_force = valid_force.copy()
+    bad_force[0] = np.inf
+    with pytest.raises(ValueError):
+        solve_static(mesh, mat, BoundaryConditions(valid_fixed, valid_vals, bad_force))
+
+    # Non-integer / bool fixed_dofs
+    with pytest.raises(ValueError):
+        solve_static(
+            mesh,
+            mat,
+            BoundaryConditions(np.array([0.0, 1.0, 2.0]), valid_vals, valid_force),  # type: ignore[arg-type]
+        )
+    with pytest.raises(ValueError):
+        solve_static(
+            mesh,
+            mat,
+            BoundaryConditions(np.array([True, False, True]), valid_vals, valid_force),  # type: ignore[arg-type]
+        )
+
+    # Large uint64 DOF index should report actual value rather than wrapping to negative
+    with pytest.raises(ValueError, match=str(2**63)):
+        solve_static(
+            mesh,
+            mat,
+            BoundaryConditions(
+                np.array([2**63], dtype=np.uint64),
+                np.array([0.0], dtype=np.float64),
+                valid_force,
+            ),
+        )
+
+    # Huge finite prescribed displacement overflowing K_fp @ u_p should raise ValueError
+    with pytest.raises(ValueError, match="Non-finite"):
+        solve_static(
+            mesh,
+            mat,
+            BoundaryConditions(valid_fixed, np.array([1e300, 0.0, 0.0]), valid_force),
+        )
+
+
+def test_partition_dirichlet_no_fixed_dofs_and_unsorted_dofs():
+    from fesolver.solver.static import _partition_dirichlet
+
+    mat = _steel()
+    mesh = make_box_mesh(nx=1, ny=1, nz=1, lx=0.2, ly=0.2, lz=0.2)
+    K = assemble_stiffness(mesh, mat)
+    n_dofs = 3 * mesh.n_nodes
+    force = np.arange(n_dofs, dtype=np.float64)
+
+    # No fixed DOFs: K_ff equals K without dropping any DOFs
+    K_ff_none, rhs_none, free_none, u_none = _partition_dirichlet(
+        K,
+        BoundaryConditions(
+            np.empty(0, dtype=np.int64), np.empty(0, dtype=np.float64), force
+        ),
+    )
+    assert isinstance(K_ff_none, sp.csr_matrix)
+    assert (K_ff_none - K).nnz == 0
+    np.testing.assert_array_equal(free_none, np.arange(n_dofs))
+    np.testing.assert_array_equal(rhs_none, force)
+    np.testing.assert_array_equal(u_none, 0.0)
+
+    # Unsorted fixed_dofs produce identical solution to sorted fixed_dofs
+    x0_nodes = np.flatnonzero(np.isclose(mesh.nodes[:, 0], 0.0))
+    sorted_dofs = dofs_of(x0_nodes)
+    sorted_vals = np.linspace(1e-4, 3e-4, len(sorted_dofs))
+    perm = np.arange(len(sorted_dofs))[::-1]
+    sol_sorted = solve_static(mesh, mat, BoundaryConditions(sorted_dofs, sorted_vals, force))
+    sol_unsorted = solve_static(
+        mesh, mat, BoundaryConditions(sorted_dofs[perm], sorted_vals[perm], force)
+    )
+    np.testing.assert_allclose(sol_unsorted.displacement, sol_sorted.displacement, atol=1e-15)
+
+    # Non-square K raises ValueError in _partition_dirichlet
+    with pytest.raises(ValueError, match="square"):
+        _partition_dirichlet(
+            sp.csr_matrix((3, 4)),
+            BoundaryConditions(np.empty(0, dtype=np.int64), np.empty(0), np.zeros(3)),
+        )
 
 

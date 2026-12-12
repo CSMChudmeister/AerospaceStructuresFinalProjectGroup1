@@ -76,16 +76,31 @@ Run pytest and ruff check when done and let send the results to me
   ---
 
 ## Task X3 — Dirichlet BC Elimination & Direct Solve
-- **Date:**
+- **Date:** 2026-12-12
 - **Branch:** `feat/solver-dirichlet-direct`
-- **Skills Invoked:**
+- **Skills Invoked:** `spec-driven-development`, `test-driven-development`, `incremental-implementation`, `doubt-driven-development`
 - **Exact Prompt:**
-  >
-- **Files Created / Modified:**
-- **Manual Engineering Verification:**
-- **Bugs Caught / Follow-up Iterations:**
-- **Commit:**
+  > on to task X3 from tasks/todo.md. Check spec/SPEC-solver.md, src/fesolver/core/types.py, and what we currently have in src/fesolver/solver/ (especially static.py, assembly.py, and tet4.py) and tests/test_solver.py first. Use the workspace skills for spec/TDD and reviewing the numbers.
 
+  > only build X3 right now: Dirichlet boundary condition elimination (supporting both zero and non-zero prescribed displacements) and the direct linear solve using scipy.sparse.linalg.spsolve / splu. Do not jump ahead to X4-X6 (save reactions, equilibrium checks, singular-matrix handling, and CG for their own tasks) and do not edit types.py.
+
+  > confirm it:
+  > - matches the public function signature already in static.py (and uses BoundaryConditions and Solution from types.py, reshaping displacement back to (N, 3)).
+  > - eliminates fixed DOFs properly by partitioning into free (f) and prescribed (p) DOFs: K_ff u_f = f_f - K_fp u_p, so non-zero prescribed displacements work accurately and K_ff stays symmetric for later tasks.
+  > - handles edge cases (like all DOFs fixed, where u_f is empty).
+  > -adds unit tests in tests/test_solver.py using make_box_mesh and hand-built BoundaryConditions. including a 3D patch test (applying a linear displacement field on the boundary and also checking that interior node displacements match the linear field to at least 1e-8, plus a uniform uniaxial tension / shear check).
+
+  > Run pytest and ruff check when you're done and let me know what passed.
+
+- **Files Created / Modified:**
+  - `src/fesolver/solver/static.py`
+  - `tests/test_solver.py`
+- **Manual Verification:**
+  - Checked `static.py` to confirm Dirichlet elimination partitions `K_ff u_f = f_f - K_fp u_p` while preserving `K_ff` symmetry, validates `BoundaryConditions`, and returns displacements reshaped to `(N, 3)` with a zero reactions placeholder for X4.
+  - Ran `pytest tests/test_solver.py -v` (29 passed: 20 X1/X2 + 9 new X3 tests), `pytest -q -m "not gui"` (46 passed, 1 xfailed), and `ruff check src tests` (clean). Verified 3D affine patch test to `< 1e-8`, analytical uniaxial tension with Poisson effect, pure shear, and non-zero prescribed displacements.
+- **Bugs Caught / Follow-up Iterations:**
+  - Adversarial numerics review caught missing finiteness checks on reduced `rhs` and solved `u_free`, potential `uint64` wraparound if `fixed_dofs` bounds weren't checked before casting to `int64`, unnecessary sparse slicing when `len(fixed_dofs) == 0`, and pinning `use_umfpack=False` on `spsolve`. All fixes were folded in and re-tested; skipped cross-model review.
+  
 ---
 
 ## Task X4 — Reactions, Equilibrium Check & Singular-System Error
