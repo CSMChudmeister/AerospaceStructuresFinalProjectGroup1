@@ -1,1 +1,1 @@
-from fesolver.viz.plotter import build_grid, show_results  # noqa: F401
+from fesolver.viz.plotter import build_grid, show_mesh, show_results  # noqa: F401

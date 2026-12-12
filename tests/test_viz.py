@@ -6,7 +6,7 @@ pv = pytest.importorskip("pyvista")
 pv.OFF_SCREEN = True
 
 from fesolver.testing import make_box_mesh, make_fake_results  # noqa: E402
-from fesolver.viz import build_grid, show_results  # noqa: E402
+from fesolver.viz import build_grid, show_mesh, show_results  # noqa: E402
 
 VM = "Von Mises stress [Pa]"
 
@@ -115,3 +115,37 @@ def test_offscreen_screenshot_not_blank(plotter, mesh, results):
     img = plotter.screenshot(return_img=True)
     assert img.ndim == 3 and img.shape[2] >= 3
     assert len(np.unique(img.reshape(-1, img.shape[2]), axis=0)) > 10   # more than a flat background
+
+
+# ----------------------------------------------------------------------------- show_mesh
+def test_show_mesh_draws_boundary_triangles_in_order(plotter, mesh):
+    show_mesh(plotter, mesh)
+    surf = _drawn_grid(plotter)
+    assert isinstance(surf, pv.PolyData)
+    # cell i of the drawn surface is mesh.surface_tris[i] -> picking can map cells to tri_ids
+    assert surf.n_cells == len(mesh.surface_tris)
+    np.testing.assert_array_equal(surf.regular_faces, mesh.surface_tris)
+    np.testing.assert_array_equal(surf.points, mesh.nodes)
+
+
+def test_show_mesh_box_surface_area(plotter, mesh):
+    # 1.0 x 0.1 x 0.1 m box: 4 * (1.0*0.1) + 2 * (0.1*0.1) = 0.42 m^2 (hand calc)
+    show_mesh(plotter, mesh)
+    assert _drawn_grid(plotter).area == pytest.approx(0.42, rel=1e-12)
+
+
+def test_show_mesh_carries_face_ids(plotter):
+    from fesolver.mesh_io import segment_surface
+
+    m = make_box_mesh()
+    m = type(m)(m.nodes, m.elements, m.surface_tris,
+                segment_surface(m.nodes, m.surface_tris))
+    show_mesh(plotter, m)
+    np.testing.assert_array_equal(_drawn_grid(plotter).cell_data["face id"], m.surface_groups)
+
+
+def test_show_mesh_does_not_mutate(plotter, mesh):
+    nodes0 = mesh.nodes.copy()
+    show_mesh(plotter, mesh)
+    _drawn_grid(plotter).points[:] += 1.0
+    np.testing.assert_array_equal(mesh.nodes, nodes0)

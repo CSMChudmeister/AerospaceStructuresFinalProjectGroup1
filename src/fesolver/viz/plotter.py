@@ -26,6 +26,30 @@ def build_grid(mesh: Mesh):
     return pv.UnstructuredGrid(cells, celltypes, mesh.nodes.copy())
 
 
+def show_mesh(plotter, mesh: Mesh, show_edges: bool = True, color: str = "lightgray") -> None:
+    """Draw the undeformed boundary surface of a mesh on an existing plotter.
+
+    The drawn `PolyData` has one triangle cell per `mesh.surface_tris` row, in the same order,
+    so a picked cell id IS a `Selection.tri_ids` entry. When the mesh has `surface_groups`, they
+    are attached as cell data "face id" (for face picking in the GUI).
+
+    Args:
+        plotter: pyvista/pyvistaqt plotter to draw into (never created, shown or closed here).
+        mesh: nodes (N, 3) m, surface_tris (K, 3) outward triangles.
+        show_edges: draw triangle edges.
+        color: surface colour.
+    """
+    import pyvista as pv
+
+    k = len(mesh.surface_tris)
+    faces = np.hstack([np.full((k, 1), 3, dtype=np.int64), mesh.surface_tris]).ravel()
+    surf = pv.PolyData(mesh.nodes.copy(), faces)
+    if mesh.surface_groups is not None:
+        surf.cell_data["face id"] = np.asarray(mesh.surface_groups)
+    plotter.add_mesh(surf, color=color, show_edges=show_edges, scalars=None,
+                     name="mesh", pickable=True)
+
+
 def show_results(plotter, mesh: Mesh, results: Results, field: str,
                  deform_scale: float = 1.0, show_edges: bool = False, clim=None) -> None:
     """Draw a nodal result field as a contour plot on an existing plotter.
