@@ -1,9 +1,13 @@
-"""Unit tests for the solver module (X1: tet4 element kinematics and stiffness)."""
+"""Unit tests for the solver module (X1: tet4 element kinematics/stiffness, X2: COO->CSR assembly)."""
+import dataclasses
+
 import numpy as np
 import pytest
+import scipy.sparse as sp
 
 from fesolver.core.mesh_utils import tet_volumes
-from fesolver.core.types import Material, Mesh
+from fesolver.core.types import Material, Mesh, dofs_of
+from fesolver.solver.assembly import assemble_stiffness
 from fesolver.solver.tet4 import tet4_stiffness, tet4_volumes_and_B
 from fesolver.testing import make_box_mesh
 
@@ -319,5 +323,151 @@ def test_nearly_coplanar_sliver_raises_scale_relative_error():
     sliver_nodes[3, 2] = 1e-15  # positive volume 1/6 * 1e-15, but aspect ratio 1e15:1
     with pytest.raises(ValueError, match="degenerate|coplanar|volume"):
         tet4_volumes_and_B(sliver_nodes, elements)
+
+
+# ----------------------------------------------------------------------------- X2: COO -> CSR assembly
+def _two_element_mesh() -> Mesh:
+    # Two right-handed tets sharing face (1, 2, 3), with non-sorted node ordering in element 1
+    nodes = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 1.0, 1.0],
+        ],
+        dtype=np.float64,
+    )
+    elements = np.array([[0, 1, 2, 3], [4, 1, 3, 2]], dtype=np.int64)
+    return Mesh.from_tets(nodes, elements)
+
+
+def test_assemble_stiffness_matches_dense_two_element_mesh():
+    mat = _steel()
+    mesh = _two_element_mesh()
+
+    K = assemble_stiffness(mesh, mat)
+
+    assert isinstance(K, sp.csr_matrix)
+    assert K.shape == (3 * mesh.n_nodes, 3 * mesh.n_nodes)
+    assert K.dtype == np.float64
+    assert K.has_canonical_format
+    assert K.has_sorted_indices
+
+    Ke = tet4_stiffness(mesh.nodes, mesh.elements, mat)
+    K_dense = np.zeros((3 * mesh.n_nodes, 3 * mesh.n_nodes), dtype=np.float64)
+    for elem_idx, elem in enumerate(mesh.elements):
+        dofs = dofs_of(elem)
+        K_dense[np.ix_(dofs, dofs)] += Ke[elem_idx]
+
+    np.testing.assert_allclose(K.toarray(), K_dense, rtol=1e-14, atol=1e-13 * np.max(np.abs(K_dense)))
+
+
+def test_assemble_stiffness_is_exact_symmetric():
+    mat = _steel()
+    mesh = make_box_mesh(nx=2, ny=2, nz=2, lx=0.4, ly=0.2, lz=0.1)
+    shifted = dataclasses.replace(mesh, nodes=mesh.nodes + np.array([1.5, -2.0, 3.25]))
+
+    K = assemble_stiffness(shifted, mat)
+
+    assert isinstance(K, sp.csr_matrix)
+    assert (K - K.T).nnz == 0
+    K_arr = K.toarray()
+    np.testing.assert_array_equal(K_arr, K_arr.T)
+
+
+def test_assemble_stiffness_has_six_zero_eigenvalues_before_bcs():
+    mat = _steel()
+    for mesh in (
+        _two_element_mesh(),
+        make_box_mesh(nx=1, ny=1, nz=1, lx=0.5, ly=0.3, lz=0.2),
+    ):
+        shifted = dataclasses.replace(mesh, nodes=mesh.nodes + np.array([0.7, -1.1, 2.3]))
+        K = assemble_stiffness(shifted, mat)
+
+        evals = np.linalg.eigvalsh(K.toarray())
+        scale = evals[-1]
+        assert scale > 0.0
+        np.testing.assert_allclose(evals[:6], 0.0, atol=1e-12 * scale)
+        assert np.all(evals[6:] > 1e-6 * scale)
+
+        # Verify all 6 global rigid-body modes satisfy K @ u_rbm == 0
+        n_nodes = shifted.n_nodes
+        for axis in range(3):
+            u_trans = np.zeros((n_nodes, 3), dtype=np.float64)
+            u_trans[:, axis] = 1.0
+            np.testing.assert_allclose(K @ u_trans.ravel(), 0.0, atol=1e-12 * scale)
+
+            omega = np.zeros(3, dtype=np.float64)
+            omega[axis] = 1.0
+            u_rot = np.cross(omega, shifted.nodes)
+            np.testing.assert_allclose(K @ u_rot.ravel(), 0.0, atol=1e-12 * scale)
+
+
+def test_assemble_stiffness_handles_empty_mesh_and_orphan_nodes():
+    mat = _steel()
+
+    # Empty elements with existing nodes (M == 0, N == 4)
+    nodes, _ = _unit_tet()
+    empty_elems_mesh = Mesh(
+        nodes=nodes,
+        elements=np.empty((0, 4), dtype=np.int64),
+        surface_tris=np.empty((0, 3), dtype=np.int64),
+    )
+    K_empty_elems = assemble_stiffness(empty_elems_mesh, mat)
+    assert isinstance(K_empty_elems, sp.csr_matrix)
+    assert K_empty_elems.shape == (12, 12)
+    assert K_empty_elems.dtype == np.float64
+    assert K_empty_elems.nnz == 0
+
+    # Completely empty mesh (M == 0, N == 0)
+    zero_mesh = Mesh(
+        nodes=np.empty((0, 3), dtype=np.float64),
+        elements=np.empty((0, 4), dtype=np.int64),
+        surface_tris=np.empty((0, 3), dtype=np.int64),
+    )
+    K_zero = assemble_stiffness(zero_mesh, mat)
+    assert isinstance(K_zero, sp.csr_matrix)
+    assert K_zero.shape == (0, 0)
+    assert K_zero.dtype == np.float64
+    assert K_zero.nnz == 0
+
+    # Orphan node (N == 5, M == 1)
+    orphan_nodes = np.vstack([nodes, [5.0, 5.0, 5.0]])
+    orphan_mesh = Mesh.from_tets(orphan_nodes, np.array([[0, 1, 2, 3]], dtype=np.int64))
+    K_orphan = assemble_stiffness(orphan_mesh, mat)
+    assert K_orphan.shape == (15, 15)
+    assert np.all(K_orphan[12:, :].toarray() == 0.0)
+    assert np.all(K_orphan[:, 12:].toarray() == 0.0)
+
+
+def test_assemble_stiffness_validates_element_type_and_inputs():
+    mat = _steel()
+    nodes, elements = _unit_tet()
+    mesh = Mesh.from_tets(nodes, elements)
+
+    bad_type_mesh = dataclasses.replace(mesh, element_type="tet10")
+    with pytest.raises(ValueError, match="tet4"):
+        assemble_stiffness(bad_type_mesh, mat)
+
+    bad_nodes = nodes.copy()
+    bad_nodes[0, 0] = np.nan
+    empty_bad_mesh = Mesh(
+        nodes=bad_nodes,
+        elements=np.empty((0, 4), dtype=np.int64),
+        surface_tris=np.empty((0, 3), dtype=np.int64),
+    )
+    with pytest.raises(ValueError):
+        assemble_stiffness(empty_bad_mesh, mat)
+
+
+def test_assemble_stiffness_accepts_int32_connectivity():
+    mat = _steel()
+    mesh = _two_element_mesh()
+    mesh_i32 = dataclasses.replace(mesh, elements=mesh.elements.astype(np.int32))
+    np.testing.assert_array_equal(
+        assemble_stiffness(mesh_i32, mat).toarray(),
+        assemble_stiffness(mesh, mat).toarray(),
+    )
 
 

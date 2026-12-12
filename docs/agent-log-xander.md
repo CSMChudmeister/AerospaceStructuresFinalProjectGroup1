@@ -23,7 +23,7 @@
   > Stick to the types.py conventions (SI units, 0-based interleaved DOFs) and raise a ValueError if any element has volume <= 0.
 
   > Add tests in tests/test_solver.py for a single right-angle unit tet hand calc (checking V, B, and Ke), symmetry of Ke, and checking that Ke has 6 zero eigenvalues for the rigid-body modes and 6 positive ones. Run pytest when you're done and tell me what passed.
-  
+
 **Follow up Prompt:**
   > skip the cross-model check and go ahead and fix the practical findings.
   > - explicitly symmetrize Ke with 0.5 * (Ke + Ke.swapaxes(1, 2)) so it's exact for CG.
@@ -38,7 +38,7 @@ Run pytest and ruff check when done and let send the results to me
   - `src/fesolver/solver/tet4.py`
   - `src/fesolver/solver/__init__.py`
   - `tests/test_solver.py`
-- **Manual Engineering Verification:**
+- **Manual Verification:**
   - Checked `tet4.py` to confirm `B` uses engineering shear in `[xx, yy, zz, xy, yz, zx]` Voigt order matching `types.py` and computes `Ke = V * B^T D B` with `np.einsum`.
   - Ran `pytest tests/test_solver.py -v` (14 passed) and `ruff check src tests` (clean). Verified single right-angle unit tet hand calc (`V = 1/6`), exact symmetry, and 6 zero eigenvalues for rigid-body modes.
 - **Bugs Caught / Follow-up Iterations:**
@@ -48,17 +48,32 @@ Run pytest and ruff check when done and let send the results to me
 ---
 
 ## Task X2 — COO -> CSR Assembly
-- **Date:**
+- **Date:** 2026-12-12
 - **Branch:** `feat/solver-assembly`
-- **Skills Invoked:**
+- **Skills Invoked:** `spec-driven-development`, `test-driven-development`, `incremental-implementation`, `doubt-driven-development`
 - **Exact Prompt:**
-  >
-- **Files Created / Modified:**
-- **Manual Engineering Verification:**
-- **Bugs Caught / Follow-up Iterations:**
-- **Commit:**
+  > Moving on to task X2 from tasks/todo.md. Check spec/SPEC-solver.md, src/fesolver/core/types.py, and what we currently have in src/fesolver/solver/ (including tet4.py and static.py) and tests/test_solver.py first. use the workspace skills for spec/TDD and double-checking numbers.
 
----
+  > Only build X2 right now: assembling the vectorized tet4 Ke matrices into a global scipy.sparse stiffness matrix using COO to CSR format. do not jump ahead to X3-X6 and do not edit types.py.
+
+  > confirm the following:
+  > - uses the 0-based interleaved DOF mapping from types.py (3*n + 0/1/2) and builds the COO row/col/data arrays vectorized with NumPy (no Python loop over elements), then converts to CSR.
+  > - handles edge cases (ex. an empty mesh with M == 0) and keeps global K symmetric.
+  > - adds unit tests in tests/test_solver.py verifying that the CSR matrix matches a basic dense assembly on a 2-element mesh, is symmetric, and has 6 zero eigenvalues (rigid-body modes) before BCs are applied.
+
+  > Run pytest and ruff check when you're done and let me know what passed.
+
+- **Files Created / Modified:**
+  - `src/fesolver/solver/assembly.py`
+  - `src/fesolver/solver/__init__.py`
+  - `tests/test_solver.py`
+- **Manual Verification:**
+  - Checked `assembly.py` to confirm vectorized COO -> CSR assembly using 0-based interleaved DOFs (`3*n + 0/1/2`), no Python loop over elements, and `0.5 * K + 0.5 * K.T` symmetrization.
+  - Ran `pytest tests/test_solver.py -v` (20 passed: 14 X1 + 6 X2) and `ruff check src tests` (clean). Verified sparse CSR matches a loop-based dense assembly on a 2-element mesh, exact symmetry, and 6 zero eigenvalues for rigid-body modes before BCs.
+- **Bugs Caught / Follow-up Iterations:**
+  - Adversarial numerics review flagged ULP-level summation-order asymmetry from COO -> CSR conversion and suggested using `int32` COO indices when DOF count fits; agent folded those fixes in (`0.5 * K + 0.5 * K.T`, `int32` indices, finiteness check on `K.data`) and re-ran tests. Skipped cross-model review.
+
+  ---
 
 ## Task X3 — Dirichlet BC Elimination & Direct Solve
 - **Date:**
