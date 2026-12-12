@@ -32,7 +32,7 @@ def window(qapp):
 
     errors: list[str] = []
     w = MainWindow(backend=MockBackend(), off_screen=True)
-    w.report_error = errors.append          # no modal dialogs in tests
+    w.report_error = lambda message, details="": errors.append(message)   # no modal dialogs
     w.errors = errors
     yield w
     w.close()
@@ -93,7 +93,7 @@ def test_open_mesh_failure_reports_error(qapp):
 
     w = MainWindow(backend=Broken(), off_screen=True)
     errors: list[str] = []
-    w.report_error = errors.append
+    w.report_error = lambda message, details="": errors.append(message)
     w.open_mesh("bad.stl")
     assert w.mesh is None
     assert errors and "not a volume mesh" in errors[0]
@@ -327,3 +327,186 @@ def test_unit_change_keeps_conditions_new_file_clears(window):
     assert "glyphs-supports" in window.plotter.renderer.actors   # redrawn after reload
     window.open_mesh("other.msh")
     assert window.setup.supports == [] and window.support_list.count() == 0
+
+
+# ----------------------------------------------------------------------------- run (S5)
+import threading  # noqa: E402
+import time  # noqa: E402
+
+from fesolver.core.types import Results  # noqa: E402
+from fesolver.gui.backend import RealBackend  # noqa: E402
+from fesolver.testing import make_fake_results  # noqa: E402
+
+
+def _wait_for_run(qapp, window, timeout=10.0):
+    deadline = time.monotonic() + timeout
+    while window.is_running():
+        assert time.monotonic() < deadline, "run did not finish"
+        qapp.processEvents()
+        time.sleep(0.005)
+    qapp.processEvents()
+
+
+def _ready(window):
+    """A mesh with a fixed face and a force: enough for a run."""
+    window.open_mesh("box.msh")
+    _pick_face(window, 0)
+    window.add_condition(FixedSupport("S", window.selection()))
+    _pick_face(window, 5)
+    window.add_condition(ForceLoad("F", window.selection(), (0.0, 0.0, -1000.0)))
+
+
+def _window_with(qapp, backend):
+    from fesolver.gui.main_window import MainWindow
+
+    w = MainWindow(backend=backend, off_screen=True)
+    w.errors, w.error_details = [], []
+
+    def report(message, details=""):
+        w.errors.append(message)
+        w.error_details.append(details)
+    w.report_error = report
+    return w
+
+
+class _Blocking(MockBackend):
+    """run_study waits until the test releases it, so the busy state can be inspected."""
+
+    def __init__(self):
+        self.release = threading.Event()
+        self.thread_ids = []
+
+    def run_study(self, study):
+        self.thread_ids.append(threading.get_ident())
+        assert self.release.wait(10)
+        return make_fake_results(study.mesh)
+
+
+def test_run_button_needs_a_mesh(window):
+    assert not window.run_button.isEnabled()
+    window.open_mesh("box.msh")
+    assert window.run_button.isEnabled()
+
+
+def test_run_without_supports_reports_and_does_not_start(window):
+    window.open_mesh("box.msh")
+    window.add_condition(GravityLoad())
+    window.run_button.click()
+    assert not window.is_running() and window.results is None
+    assert window.errors and "support" in window.errors[0].lower()
+
+
+def test_run_shows_results(qapp, window):
+    _ready(window)
+    window.run_button.click()
+    _wait_for_run(qapp, window)
+    assert window.errors == []
+    assert isinstance(window.results, Results)
+    assert window.showing_results
+    assert len(window.plotter.scalar_bars) == 1
+    assert "Solved" in window.run_status.text()
+    assert window.run_button.isEnabled()
+
+
+def test_run_is_off_the_gui_thread_and_busy_meanwhile(qapp):
+    backend = _Blocking()
+    w = _window_with(qapp, backend)
+    _ready(w)
+    w.run_button.click()
+    assert w.is_running()
+    assert not w.run_button.isEnabled()
+    assert not w.supports_box.isEnabled() and not w.loads_box.isEnabled()
+    assert not w.model_box.isEnabled() and not w.material_box.isEnabled()
+    assert not w.run_progress.isHidden()
+    w.run_button.click()                        # a second click while busy is ignored
+    backend.release.set()
+    _wait_for_run(qapp, w)
+    assert len(backend.thread_ids) == 1
+    assert backend.thread_ids[0] != threading.get_ident()
+    assert w.run_button.isEnabled() and w.supports_box.isEnabled()
+    assert w.run_progress.isHidden()
+    w.close()
+
+
+@pytest.mark.parametrize("exc", [np.linalg.LinAlgError("Singular matrix"),
+                                 RuntimeError("stiffness matrix is singular")])
+def test_singular_failure_shows_error_dialog(qapp, exc):
+    class Singular(MockBackend):
+        def run_study(self, study):
+            raise exc
+
+    w = _window_with(qapp, Singular())
+    _ready(w)
+    w.run_button.click()
+    _wait_for_run(qapp, w)
+    assert w.results is None and not w.showing_results
+    assert len(w.errors) == 1 and "singular" in w.errors[0].lower()
+    assert "Traceback" in w.error_details[0]
+    assert w.run_button.isEnabled()
+    assert "failed" in w.run_status.text().lower()
+    w.close()
+
+
+def test_nan_results_are_reported_as_singular(qapp):
+    class NaNs(MockBackend):
+        def run_study(self, study):
+            res = make_fake_results(study.mesh)
+            res.displacement[:] = np.nan
+            return res
+
+    w = _window_with(qapp, NaNs())
+    _ready(w)
+    w.run_button.click()
+    _wait_for_run(qapp, w)
+    assert w.results is None and "singular" in w.errors[0].lower()
+    w.close()
+
+
+def test_unfinished_pipeline_is_explained(qapp):
+    class Unfinished(MockBackend):
+        run_study = RealBackend.run_study       # real pipeline: modules may be stubs
+
+    w = _window_with(qapp, Unfinished())
+    _ready(w)
+    w.run_button.click()
+    _wait_for_run(qapp, w)
+    # either the teammates' modules have landed (results) or the dialog says what is missing
+    assert w.results is not None or (len(w.errors) == 1 and "not finished" in w.errors[0].lower())
+    w.close()
+
+
+def test_changing_setup_after_run_returns_to_model(qapp, window):
+    _ready(window)
+    window.run_button.click()
+    _wait_for_run(qapp, window)
+    assert "mesh" not in window.plotter.renderer.actors
+    window.add_condition(GravityLoad())
+    assert not window.showing_results and window.results is None
+    assert "mesh" in window.plotter.renderer.actors
+    assert "glyphs-supports" in window.plotter.renderer.actors
+
+
+def test_show_model_button(qapp, window):
+    _ready(window)
+    assert not window.show_model_button.isEnabled()
+    window.run_button.click()
+    _wait_for_run(qapp, window)
+    assert window.show_model_button.isEnabled()
+    window.show_model_button.click()
+    assert not window.showing_results
+    assert window.results is not None              # results kept, only the view changed
+    assert "mesh" in window.plotter.renderer.actors
+
+
+def test_close_while_running_waits_for_worker(qapp):
+    backend = _Blocking()
+    w = _window_with(qapp, backend)
+    _ready(w)
+    w.run_button.click()
+    threading.Timer(0.2, backend.release.set).start()
+    w.close()                                   # must not crash or leave a running QThread
+    assert not w.is_running()
+    assert w.results is None                    # a result arriving after close is dropped
+    for _ in range(20):
+        qapp.processEvents()                    # late queued signals must not touch the plotter
+        time.sleep(0.01)

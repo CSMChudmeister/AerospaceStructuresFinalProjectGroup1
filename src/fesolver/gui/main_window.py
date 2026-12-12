@@ -7,14 +7,17 @@ S2: the shell. Open a mesh with a unit dropdown, pick a material, see the mesh i
 `QtInteractor`.
 S3: click a face to select it (shift-click adds/removes, click empty space or Esc clears).
 S4: Supports and Loads panels (add/edit/delete on the current selection) with glyphs in the view.
-Run/Results panels are placeholders for S5-S6.
+S5: Run solves in a `QThread` (`gui/worker.py`) with the setup panels locked meanwhile, then
+shows the von Mises contour; failures (singular matrix, unfinished module, ...) open an error
+dialog with the traceback under "Show Details". Any setup change returns to the model view.
+The Results panel is a placeholder for S6.
 """
 from __future__ import annotations
 
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QThread
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
@@ -28,6 +31,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QMainWindow,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QSplitter,
     QVBoxLayout,
@@ -35,12 +39,21 @@ from PySide6.QtWidgets import (
 )
 from pyvistaqt import QtInteractor
 
-from fesolver.core.types import Material, Mesh, Selection, Study
+from fesolver.core.types import Material, Mesh, Results, Selection, Study
 from fesolver.gui.backend import UNIT_SCALES, Backend, MockBackend, RealBackend
 from fesolver.gui.conditions import Condition, Kind, StudySetup, describe, kind_of
 from fesolver.gui.dialogs import LoadDialog, SupportDialog
 from fesolver.gui.picking import FaceSelection
-from fesolver.viz import add_force_arrows, add_support_glyphs, highlight_tris, pick_tri, show_mesh
+from fesolver.gui.runner import preflight
+from fesolver.gui.worker import SolveWorker
+from fesolver.viz import (
+    add_force_arrows,
+    add_support_glyphs,
+    highlight_tris,
+    pick_tri,
+    show_mesh,
+    show_results,
+)
 
 MESH_FILTER = "Volume meshes (*.msh *.vtk *.vtu *.inp *.med *.xdmf);;All files (*)"
 CLICK_TOLERANCE_PX = 4      # a press/release closer than this is a click, farther is a rotate
@@ -56,6 +69,12 @@ class MainWindow(QMainWindow):
         self.faces: FaceSelection | None = None
         self.setup = StudySetup()
         self._press_pos: tuple[int, int] | None = None
+        self.results: Results | None = None     # last successful run for the current setup
+        self.showing_results = False            # the view shows a contour, not the model
+        self._thread: QThread | None = None
+        self._worker: SolveWorker | None = None
+        self._running = False
+        self._closed = False                    # results arriving after close are dropped
 
         self.setWindowTitle("fesolver - linear static FEA")
         self.resize(1280, 800)
@@ -83,7 +102,7 @@ class MainWindow(QMainWindow):
         panel = QWidget(self)
         lay = QVBoxLayout(panel)
 
-        model = QGroupBox("Model", panel)
+        model = self.model_box = QGroupBox("Model", panel)
         form = QFormLayout(model)
         self.open_button = QPushButton("Open mesh...", model)
         self.open_button.clicked.connect(lambda: self.open_mesh())
@@ -98,7 +117,7 @@ class MainWindow(QMainWindow):
         form.addRow(self.mesh_info)
         lay.addWidget(model)
 
-        mat = QGroupBox("Material", panel)
+        mat = self.material_box = QGroupBox("Material", panel)
         form = QFormLayout(mat)
         self.material_combo = QComboBox(mat)
         self.material_combo.currentTextChanged.connect(self._on_material_changed)
@@ -108,7 +127,7 @@ class MainWindow(QMainWindow):
         form.addRow(self.material_info)
         lay.addWidget(mat)
 
-        sel = QGroupBox("Selection", panel)
+        sel = self.selection_box = QGroupBox("Selection", panel)
         form = QFormLayout(sel)
         self.selection_info = QLabel("Nothing selected", sel)
         self.selection_info.setWordWrap(True)
@@ -128,14 +147,37 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.supports_box)
         lay.addWidget(self.loads_box)
 
-        # placeholders so the workflow order is visible; filled in by S5-S6
-        for title in ("Run", "Results"):
-            box = QGroupBox(title, panel)
-            QVBoxLayout(box).addWidget(QLabel("Coming soon", box))
-            box.setEnabled(False)
-            lay.addWidget(box)
+        lay.addWidget(self._build_run_panel(panel))
+
+        # placeholder so the workflow order is visible; filled in by S6
+        box = QGroupBox("Results", panel)
+        QVBoxLayout(box).addWidget(QLabel("Coming soon", box))
+        box.setEnabled(False)
+        lay.addWidget(box)
         lay.addStretch(1)
         return panel
+
+    def _build_run_panel(self, parent: QWidget) -> QGroupBox:
+        box = QGroupBox("Run", parent)
+        lay = QVBoxLayout(box)
+        self.run_button = QPushButton("Run", box)
+        self.run_button.setToolTip("Solve the linear static study (runs in the background)")
+        self.run_button.clicked.connect(self.run_analysis)
+        self.run_button.setEnabled(False)       # until a mesh is loaded
+        self.run_progress = QProgressBar(box)
+        self.run_progress.setRange(0, 0)        # indeterminate: the solver reports no progress
+        self.run_progress.setTextVisible(False)
+        self.run_progress.hide()
+        self.run_status = QLabel("", box)
+        self.run_status.setWordWrap(True)
+        self.show_model_button = QPushButton("Show model", box)
+        self.show_model_button.setToolTip("Back to the mesh with supports and loads "
+                                          "(the results are kept)")
+        self.show_model_button.clicked.connect(self.show_model)
+        self.show_model_button.setEnabled(False)
+        for w in (self.run_button, self.run_progress, self.run_status, self.show_model_button):
+            lay.addWidget(w)
+        return box
 
     def _condition_panel(self, parent: QWidget, title: str, kind: Kind):
         box = QGroupBox(title, parent)
@@ -182,9 +224,16 @@ class MainWindow(QMainWindow):
     def unit_scale(self) -> float:
         return UNIT_SCALES[self.unit_combo.currentText()]
 
-    def report_error(self, message: str) -> None:
-        """Show an error to the user (tests replace this to avoid modal dialogs)."""
-        QMessageBox.critical(self, "fesolver", message)
+    def report_error(self, message: str, details: str = "") -> None:
+        """Show an error to the user; `details` (e.g. a traceback) goes under "Show Details".
+
+        Tests replace this to avoid modal dialogs.
+        """
+        box = QMessageBox(QMessageBox.Icon.Critical, "fesolver", message,
+                          QMessageBox.StandardButton.Ok, self)
+        if details:
+            box.setDetailedText(details)
+        box.exec()
 
     def open_mesh(self, path: str | Path | None = None) -> None:
         """Load a mesh (asks with a file dialog when `path` is None) and draw it."""
@@ -208,13 +257,12 @@ class MainWindow(QMainWindow):
         n_faces = 0 if mesh.surface_groups is None else len(set(mesh.surface_groups.tolist()))
         self.mesh_info.setText(
             f"{path.name}\n{mesh.n_nodes} nodes, {mesh.n_elements} tets, {n_faces} faces")
-        self.plotter.clear()
-        self.plotter.add_axes()
-        show_mesh(self.plotter, mesh)
         self.faces = FaceSelection(mesh)
-        self._update_selection_view()
+        self.results = None
+        self._draw_model()
         self.supports_box.setEnabled(True)
         self.loads_box.setEnabled(True)
+        self.run_button.setEnabled(True)
         self._refresh_conditions()
         self.plotter.reset_camera()
         self.statusBar().showMessage(f"Loaded {path} ({self.unit_combo.currentText()})")
@@ -226,14 +274,14 @@ class MainWindow(QMainWindow):
 
     def pick_tri(self, tri_id: int | None, additive: bool = False) -> None:
         """Apply one click on surface triangle `tri_id` (None = empty space)."""
-        if self.faces is None:
+        if self.faces is None or self.showing_results:  # results view: nothing to pick
             return
         self.faces.pick(tri_id, additive)
         self._update_selection_view()
 
     def click_at(self, x: int, y: int, additive: bool = False) -> None:
         """A click at VTK display pixel (x, y), measured from the bottom-left."""
-        if self.mesh is None:
+        if self.mesh is None or self.showing_results:
             return
         self.pick_tri(pick_tri(self.plotter, x, y), additive)
 
@@ -330,10 +378,27 @@ class MainWindow(QMainWindow):
             lst.clear()
             lst.addItems([describe(c) for c in self._items(k)])
             lst.setCurrentRow(row if k == kind else -1)
+        self._setup_changed()
+
+    def _setup_changed(self) -> None:
+        """The study changed: old results no longer apply; show the model with its glyphs."""
+        self.results = None
+        self.run_status.setText("")
         if self.mesh is not None:
-            add_support_glyphs(self.plotter, self.mesh, self.setup.supports)
-            add_force_arrows(self.plotter, self.mesh, self.setup.loads)
-            self.plotter.render()
+            self._draw_model()
+
+    def _draw_model(self) -> None:
+        """The model view: mesh, selection highlight, support/load glyphs."""
+        assert self.mesh is not None
+        if self.showing_results or "mesh" not in self.plotter.renderer.actors:
+            self.plotter.clear()
+            self.plotter.add_axes()
+            show_mesh(self.plotter, self.mesh)
+        self.showing_results = False
+        self.show_model_button.setEnabled(False)
+        add_support_glyphs(self.plotter, self.mesh, self.setup.supports)
+        add_force_arrows(self.plotter, self.mesh, self.setup.loads)
+        self._update_selection_view()           # highlight + label + render
 
     def _on_unit_changed(self, _unit: str) -> None:
         if self.mesh_path is not None:          # re-read so the geometry is in the new unit
@@ -352,6 +417,8 @@ class MainWindow(QMainWindow):
             return
         m = self.backend.get_material(name)
         self.material = m
+        if self.results is not None or self.showing_results:
+            self._setup_changed()
         lines = [f"E = {m.youngs_modulus / 1e9:g} GPa", f"nu = {m.poissons_ratio:g}",
                  f"rho = {m.density:g} kg/m^3"]
         if m.yield_strength is not None:
@@ -365,7 +432,92 @@ class MainWindow(QMainWindow):
             return None
         return Study(self.mesh, self.material, self.setup.supports, self.setup.loads)
 
+    # ------------------------------------------------------------------------- run
+    def is_running(self) -> bool:
+        return self._running
+
+    def run_analysis(self) -> None:
+        """Check the setup, then solve it in a worker thread (returns immediately)."""
+        if self._running:
+            return
+        study = self.build_study()
+        if study is None:
+            return
+        problems = preflight(study)
+        if problems:
+            self.report_error("Cannot run yet:\n\n" + "\n\n".join(problems))
+            return
+        self._set_busy(True)
+        self.run_status.setText(f"Solving {study.mesh.n_nodes * 3} DOFs...")
+        self.statusBar().showMessage("Solving...")
+        thread, worker = QThread(), SolveWorker(self.backend, study)
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.succeeded.connect(self._on_run_succeeded)
+        worker.failed.connect(self._on_run_failed)
+        worker.succeeded.connect(thread.quit)
+        worker.failed.connect(thread.quit)
+        thread.finished.connect(self._on_thread_finished)
+        self._thread, self._worker = thread, worker     # keep both alive while running
+        thread.start()
+
+    def _set_busy(self, busy: bool) -> None:
+        if busy != self._running:               # push/pop the cursor exactly once each
+            if busy:
+                QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
+            else:
+                QApplication.restoreOverrideCursor()
+        self._running = busy
+        for w in (self.model_box, self.material_box, self.selection_box, self.supports_box,
+                  self.loads_box, self.run_button):
+            w.setEnabled(not busy)
+        self.show_model_button.setEnabled(not busy and self.showing_results)
+        self.run_progress.setVisible(busy)
+        self.menuBar().setEnabled(not busy)
+
+    def _on_run_succeeded(self, results: Results, seconds: float) -> None:
+        if self._closed:
+            return
+        self.results = results
+        field = next(iter(results.scalar_fields()))     # von Mises first
+        self.plotter.clear()
+        self.plotter.add_axes()
+        show_results(self.plotter, self.mesh, results, field)
+        self.showing_results = True
+        self.plotter.render()
+        self.run_status.setText(f"Solved in {seconds:.2f} s. Showing {field}.")
+        self.statusBar().showMessage(f"Solved in {seconds:.2f} s")
+
+    def _on_run_failed(self, message: str, details: str) -> None:
+        if self._closed:
+            return
+        self.results = None
+        self.run_status.setText("Run failed (see the error message).")
+        self.statusBar().showMessage("Run failed")
+        self.report_error(message, details)
+
+    def _on_thread_finished(self) -> None:
+        if self._closed:
+            return
+        if self._thread is not None:
+            self._thread.wait()                 # finished is emitted just before it stops
+        self._set_busy(False)
+
+    def show_model(self) -> None:
+        """Back from the results contour to the mesh with supports and loads."""
+        if self.mesh is not None and not self._running:
+            self._draw_model()
+            self.show_model_button.setEnabled(False)
+
     def closeEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        self._closed = True
+        if self._thread is not None and self._thread.isRunning():
+            # A solve cannot be interrupted: ask the thread to stop once `run` returns and wait.
+            # (quit() here, not via the queued signal, which this blocked thread can't receive.)
+            self._thread.quit()
+            self._thread.wait()
+        if self._running:
+            self._set_busy(False)
         self.plotter.close()
         super().closeEvent(event)
 
