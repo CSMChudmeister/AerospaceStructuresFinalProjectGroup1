@@ -510,3 +510,184 @@ def test_close_while_running_waits_for_worker(qapp):
     for _ in range(20):
         qapp.processEvents()                    # late queued signals must not touch the plotter
         time.sleep(0.01)
+
+
+# ----------------------------------------------------------------------------- results panel (S6)
+from fesolver.viz import auto_deform_scale  # noqa: E402
+
+VM = "Von Mises stress [Pa]"
+
+
+def _solved(qapp, window):
+    _ready(window)
+    window.run_button.click()
+    _wait_for_run(qapp, window)
+    assert window.showing_results
+
+
+def _results_grid(window):
+    """The dataset the contour actor draws (its pipeline run, so never a stale copy)."""
+    mapper = window.plotter.renderer.actors["results"].GetMapper()
+    mapper.GetInputAlgorithm().Update()
+    return pv.wrap(mapper.GetInput())
+
+
+def test_results_panel_disabled_until_solved(qapp, window):
+    assert not window.results_box.isEnabled()
+    _solved(qapp, window)
+    assert window.results_box.isEnabled()
+    window.add_condition(GravityLoad())             # setup changed: results are stale
+    assert not window.results_box.isEnabled()
+
+
+def test_field_dropdown_lists_scalar_fields(qapp, window):
+    _solved(qapp, window)
+    items = [window.field_combo.itemText(i) for i in range(window.field_combo.count())]
+    assert items == list(window.results.scalar_fields())
+    assert window.field_combo.currentText() == VM
+
+
+def test_choosing_field_redraws_contour(qapp, window):
+    _solved(qapp, window)
+    field = "Displacement Z [m]"
+    window.field_combo.setCurrentText(field)
+    np.testing.assert_allclose(_results_grid(window).point_data[field],
+                               window.results.scalar_fields()[field])
+    assert list(window.plotter.scalar_bars.keys()) == [field]
+    assert "[m]" in window.legend_unit.text()
+
+
+def test_deform_scale_defaults_to_auto_and_slider_changes_it(qapp, window):
+    _solved(qapp, window)
+    auto = auto_deform_scale(window.mesh, window.results)
+    assert window.deform_spin.value() == pytest.approx(auto, rel=1e-3)
+    np.testing.assert_allclose(_results_grid(window).points,
+                               window.mesh.nodes + window.deform_scale * window.results.displacement,
+                               atol=1e-12)
+    window.deform_slider.setValue(0)                # slider at 0: the undeformed shape
+    assert window.deform_scale == 0.0
+    np.testing.assert_allclose(_results_grid(window).points, window.mesh.nodes, atol=1e-15)
+    window.deform_slider.setValue(window.deform_slider.maximum())
+    assert window.deform_scale == pytest.approx(2 * auto, rel=1e-3)
+
+
+def test_deform_spin_sets_exact_scale(qapp, window):
+    _solved(qapp, window)
+    window.deform_spin.setValue(1.0)                # true scale
+    assert window.deform_scale == 1.0
+    np.testing.assert_allclose(_results_grid(window).points,
+                               window.mesh.nodes + window.results.displacement, atol=1e-15)
+    window.auto_scale_button.click()
+    assert window.deform_scale == pytest.approx(auto_deform_scale(window.mesh, window.results),
+                                                rel=1e-3)
+
+
+def test_legend_auto_then_manual_range(qapp, window):
+    _solved(qapp, window)
+    vm = window.results.von_mises_nodal
+    assert window.legend_auto.isChecked()
+    assert not window.legend_min.isEnabled()
+    assert float(window.legend_min.text()) == pytest.approx(vm.min(), rel=1e-3)
+    assert float(window.legend_max.text()) == pytest.approx(vm.max(), rel=1e-3)
+    window.legend_auto.setChecked(False)
+    assert window.legend_min.isEnabled()
+    window.set_legend_range("0", "100e6")
+    rng = window.plotter.renderer.actors["results"].mapper.scalar_range
+    assert rng == pytest.approx((0.0, 100e6))
+    window.legend_auto.setChecked(True)            # back to the field's own range
+    rng = window.plotter.renderer.actors["results"].mapper.scalar_range
+    assert rng == pytest.approx((vm.min(), vm.max()))
+
+
+@pytest.mark.parametrize("lo, hi", [("abc", "1"), ("5", "5"), ("10", "1")])
+def test_bad_legend_range_reports_error(qapp, window, lo, hi):
+    _solved(qapp, window)
+    window.legend_auto.setChecked(False)
+    before = window.plotter.renderer.actors["results"].mapper.scalar_range
+    window.set_legend_range(lo, hi)
+    assert window.errors
+    assert window.plotter.renderer.actors["results"].mapper.scalar_range == pytest.approx(before)
+
+
+def test_changing_field_resets_legend_to_auto(qapp, window):
+    _solved(qapp, window)
+    window.legend_auto.setChecked(False)
+    window.set_legend_range("0", "1")
+    window.field_combo.setCurrentText("Displacement magnitude [m]")
+    assert window.legend_auto.isChecked()
+
+
+def test_probe_node_shows_value_and_marker(qapp, window):
+    _solved(qapp, window)
+    node = int(np.argmax(window.results.von_mises_nodal))
+    window.probe(node)
+    value = window.results.von_mises_nodal[node]
+    assert f"{value:.4g}" in window.probe_info.text() and "Pa" in window.probe_info.text()
+    assert f"Node {node}" in window.probe_info.text()
+    assert "probe-labels" in window.plotter.renderer.actors
+    window.field_combo.setCurrentText("Displacement Z [m]")    # probe follows the new field
+    uz = window.results.displacement[node, 2]
+    assert f"{uz:.4g}" in window.probe_info.text() and "[m]" not in window.probe_info.text()
+    assert "probe-labels" in window.plotter.renderer.actors
+
+
+def test_click_on_results_probes_instead_of_picking(qapp, window):
+    _solved(qapp, window)
+    window.plotter.window_size = (400, 300)
+    window.plotter.view_xy()
+    window.plotter.render()
+    w, h = window.plotter.window_size
+    selected = window.selection().tri_ids.copy()
+    window.click_at(w // 2, h // 2)
+    assert window.probe_node_id is not None
+    assert "Node" in window.probe_info.text()
+    np.testing.assert_array_equal(window.selection().tri_ids, selected)   # no face picking
+    window.click_at(1, 1)                           # background clears the probe
+    assert window.probe_node_id is None
+    np.testing.assert_array_equal(window.selection().tri_ids, selected)
+    assert "probe-labels" not in window.plotter.renderer.actors
+
+
+def test_show_results_button_returns_from_model_view(qapp, window):
+    _solved(qapp, window)
+    window.field_combo.setCurrentText("Displacement X [m]")
+    window.show_model_button.click()
+    assert not window.showing_results and window.show_results_button.isEnabled()
+    window.show_results_button.click()
+    assert window.showing_results
+    assert list(window.plotter.scalar_bars.keys()) == ["Displacement X [m]"]
+    assert not window.show_results_button.isEnabled()
+
+
+def test_results_panel_locked_while_running(qapp):
+    backend = _Blocking()
+    w = _window_with(qapp, backend)
+    _ready(w)
+    backend.release.set()
+    w.run_button.click()
+    _wait_for_run(qapp, w)
+    backend.release.clear()
+    w.run_button.click()
+    assert not w.results_box.isEnabled()
+    backend.release.set()
+    _wait_for_run(qapp, w)
+    assert w.results_box.isEnabled()
+    w.close()
+
+
+def test_rerun_resets_legend_and_keeps_field(qapp, window):
+    _solved(qapp, window)
+    window.field_combo.setCurrentText("Displacement Y [m]")
+    window.legend_auto.setChecked(False)
+    window.set_legend_range("0", "1")
+    window.run_button.click()
+    _wait_for_run(qapp, window)
+    assert window.field_combo.currentText() == "Displacement Y [m]"
+    assert window.legend_auto.isChecked() and window.legend_range is None
+
+
+def test_side_panel_scrolls_so_window_fits_a_laptop_screen(window):
+    from PySide6.QtWidgets import QScrollArea
+
+    assert isinstance(window.centralWidget().widget(0), QScrollArea)
+    assert window.minimumSizeHint().height() < 700

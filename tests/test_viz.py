@@ -208,3 +208,81 @@ def test_pick_tri_ignores_highlight_overlay(mesh):
     w, h = pl.window_size
     assert pick_tri(pl, w // 2, h // 2) in set(top.tolist())
     pl.close()
+
+
+# ----------------------------------------------------------------------------- results panel (S6)
+def test_show_results_names_its_actors(plotter, mesh, results):
+    from fesolver.viz import show_results
+
+    show_results(plotter, mesh, results, VM)
+    assert "results" in plotter.renderer.actors
+    show_results(plotter, mesh, results, VM, deform_scale=10.0)     # redraw replaces, no pile-up
+    assert sum(1 for n in plotter.renderer.actors if n == "results") == 1
+    assert len(plotter.scalar_bars) == 1
+
+
+def test_auto_deform_scale_box_hand_calc(mesh, results):
+    from fesolver.viz import auto_deform_scale
+
+    # box diagonal sqrt(1.0^2 + 0.1^2 + 0.1^2) = sqrt(1.02) m; fake max |u| = 1e-3 m (tip).
+    # Largest drawn displacement = 10 % of the diagonal -> scale = 0.1 * sqrt(1.02) / 1e-3.
+    assert auto_deform_scale(mesh, results) == pytest.approx(100.0 * np.sqrt(1.02), rel=1e-12)
+    assert auto_deform_scale(mesh, results, fraction=0.05) == pytest.approx(50.0 * np.sqrt(1.02),
+                                                                            rel=1e-12)
+
+
+def test_auto_deform_scale_zero_displacement_is_one(mesh, results):
+    from fesolver.viz import auto_deform_scale
+
+    results.displacement[:] = 0.0
+    assert auto_deform_scale(mesh, results) == 1.0
+
+
+def _probe_view(mesh, results, deform_scale):
+    from fesolver.viz import show_results
+
+    pl = pv.Plotter(off_screen=True, window_size=(400, 300))
+    show_results(pl, mesh, results, VM, deform_scale=deform_scale)
+    pl.view_xy()                                  # camera on +z: looking at the top face
+    pl.render()
+    return pl
+
+
+@pytest.mark.parametrize("k", [0.0, 20.0])
+def test_probe_node_hits_top_face_node(mesh, results, k):
+    from fesolver.viz import probe_node
+
+    pl = _probe_view(mesh, results, k)
+    w, h = pl.window_size
+    node = probe_node(pl, w // 2, h // 2)
+    assert node is not None and 0 <= node < mesh.n_nodes
+    assert mesh.nodes[node, 2] == pytest.approx(mesh.nodes[:, 2].max())     # a top-face node
+    # the middle of the screen is mid-span: the node is near x = 0.5 m (box mesh spacing 0.25 m)
+    assert abs(mesh.nodes[node, 0] - 0.5) <= 0.25 + 1e-12
+    assert probe_node(pl, 1, 1) is None           # background
+    pl.close()
+
+
+def test_probe_node_without_results_is_none(plotter, mesh):
+    from fesolver.viz import probe_node
+
+    show_mesh(plotter, mesh)
+    assert probe_node(plotter, 10, 10) is None
+
+
+def test_mark_probe_replaces_marker(plotter, mesh, results):
+    from fesolver.viz import mark_probe
+
+    show_results(plotter, mesh, results, VM, deform_scale=50.0)
+    tip = int(np.argmax(mesh.nodes[:, 0] + mesh.nodes[:, 2]))      # a node at x = 1, z = top
+    mark_probe(plotter, 0, "first")
+    mark_probe(plotter, tip, "second")
+    pts = plotter.renderer.actors["probe-points"].mapper.dataset.points
+    # the marker sits on the DEFORMED node: nodes + 50 * u (fake tip u_z = -1e-3 m)
+    np.testing.assert_allclose(pts[0], mesh.nodes[tip] + 50.0 * results.displacement[tip],
+                               atol=1e-12)
+    assert pts[0][2] == pytest.approx(0.1 - 0.05)
+    probes = [n for n in plotter.renderer.actors if n.startswith("probe")]
+    assert sorted(probes) == ["probe-labels", "probe-points"]     # one marker, not two
+    mark_probe(plotter, None)
+    assert not any(n.startswith("probe") for n in plotter.renderer.actors)

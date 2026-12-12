@@ -137,10 +137,77 @@ def show_results(plotter, mesh: Mesh, results: Results, field: str,
     if clim is None:
         clim = (smin, smax) if smax > smin else (smin - 0.5, smax + 0.5)
 
+    # Named actors: drawing again (new field, scale or range) replaces them instead of piling up.
+    # The scalar bar is keyed by its title, so drop any bar left by a previous field.
+    for title in list(plotter.scalar_bars.keys()):
+        plotter.remove_scalar_bar(title, render=False)
     plotter.add_mesh(
-        grid, scalars=field, cmap="jet", show_edges=show_edges, clim=clim,
+        grid, scalars=field, cmap="jet", show_edges=show_edges, clim=clim, name="results",
+        reset_camera=False, render=False,
         scalar_bar_args={"title": field, "fmt": "%.3e", "vertical": True,
                          "position_x": 0.80, "position_y": 0.10, "width": 0.08, "height": 0.75},
     )
     plotter.add_text(f"max: {smax:.4g}\nmin: {smin:.4g}\ndeformation scale: {deform_scale:g}",
-                     position="upper_left", font_size=10)
+                     position="upper_left", font_size=10, name="results-info")
+
+
+def auto_deform_scale(mesh: Mesh, results: Results, fraction: float = 0.1) -> float:
+    """Deformation magnification that draws the largest displacement at `fraction` of the
+    model's bounding-box diagonal (like SolidWorks' automatic deformation scale).
+
+    Returns 1.0 when nothing moves (or the mesh has no extent), so true scale is shown.
+    """
+    umax = float(np.max(np.linalg.norm(results.displacement, axis=1), initial=0.0))
+    diag = float(np.linalg.norm(np.ptp(mesh.nodes, axis=0)))
+    if umax <= 0.0 or diag <= 0.0 or not np.isfinite(umax):
+        return 1.0
+    return fraction * diag / umax
+
+
+def probe_node(plotter, x: int, y: int) -> int | None:
+    """Mesh node nearest the click at display pixel (x, y) on the results contour.
+
+    (x, y) are VTK display coordinates (pixels from the BOTTOM-left). Only the actor drawn by
+    `show_results` is considered; its points are the mesh nodes in order (deformed), so the
+    returned id indexes `mesh.nodes` and every `results.scalar_fields()` array.
+    Returns None for background or when no results are drawn.
+    """
+    from vtkmodules.vtkRenderingCore import vtkCellPicker
+
+    actor = plotter.renderer.actors.get("results")
+    if actor is None:
+        return None
+    picker = vtkCellPicker()
+    picker.SetTolerance(0.0005)
+    picker.PickFromListOn()
+    picker.AddPickList(actor)
+    if not picker.Pick(x, y, 0, plotter.renderer):
+        return None
+    node = picker.GetPointId()        # the picked cell's point closest to the hit position
+    return None if node < 0 else int(node)
+
+
+def mark_probe(plotter, node: int | None, text: str = "") -> None:
+    """Show a labelled marker on mesh node `node` of the drawn (deformed) results contour.
+
+    `node` indexes `mesh.nodes`; None (or no contour drawn) removes the marker. pyvista draws
+    it as two actors, "probe-points" and "probe-labels".
+    """
+    actor = plotter.renderer.actors.get("results")
+    if node is None or actor is None:
+        for name in ("probe-points", "probe-labels"):
+            plotter.remove_actor(name, render=False)
+        return
+    # The contour's mapper is fed by a pyvista pipeline filter whose output is only filled when
+    # it runs, so run it rather than trusting a stale (possibly empty) dataset.
+    mapper = actor.GetMapper()
+    if mapper.GetInputAlgorithm() is not None:
+        mapper.GetInputAlgorithm().Update()
+    from vtkmodules.util.numpy_support import vtk_to_numpy
+
+    points = vtk_to_numpy(mapper.GetInput().GetPoints().GetData())
+    point = np.array(points[int(node)], dtype=np.float64)     # deformed position, copied
+    plotter.add_point_labels(point.reshape(1, 3), [text],
+                             name="probe", point_size=12, point_color="black",
+                             shape_opacity=0.8, always_visible=True, render_points_as_spheres=True,
+                             reset_camera=False, render=False)

@@ -10,7 +10,9 @@ S4: Supports and Loads panels (add/edit/delete on the current selection) with gl
 S5: Run solves in a `QThread` (`gui/worker.py`) with the setup panels locked meanwhile, then
 shows the von Mises contour; failures (singular matrix, unfinished module, ...) open an error
 dialog with the traceback under "Show Details". Any setup change returns to the model view.
-The Results panel is a placeholder for S6.
+S6: Results panel. Field dropdown (`Results.scalar_fields()`), deformation scale (slider from 0
+to 2x the automatic scale, or an exact value), legend range (auto or min/max), and a probe:
+clicking the contour shows the value at the nearest node.
 """
 from __future__ import annotations
 
@@ -21,18 +23,23 @@ from PySide6.QtCore import Qt, QThread
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QComboBox,
     QDialog,
+    QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QListWidget,
     QMainWindow,
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QScrollArea,
+    QSlider,
     QSplitter,
     QVBoxLayout,
     QWidget,
@@ -49,14 +56,24 @@ from fesolver.gui.worker import SolveWorker
 from fesolver.viz import (
     add_force_arrows,
     add_support_glyphs,
+    auto_deform_scale,
     highlight_tris,
+    mark_probe,
     pick_tri,
+    probe_node,
     show_mesh,
     show_results,
 )
 
 MESH_FILTER = "Volume meshes (*.msh *.vtk *.vtu *.inp *.med *.xdmf);;All files (*)"
 CLICK_TOLERANCE_PX = 4      # a press/release closer than this is a click, farther is a rotate
+SLIDER_STEPS = 100          # deformation slider: 0 .. SLIDER_STEPS maps to 0 .. 2x automatic
+
+
+def field_unit(label: str) -> str:
+    """"Von Mises stress [Pa]" -> "Pa"; "" when the label has no [unit]."""
+    head, sep, tail = label.rpartition("[")
+    return tail.rstrip("]").strip() if sep and tail.endswith("]") else ""
 
 
 class MainWindow(QMainWindow):
@@ -75,6 +92,10 @@ class MainWindow(QMainWindow):
         self._worker: SolveWorker | None = None
         self._running = False
         self._closed = False                    # results arriving after close are dropped
+        self.deform_scale = 1.0                 # results view: displacement magnification
+        self.auto_scale = 1.0                   # `auto_deform_scale` of the current results
+        self.legend_range: tuple[float, float] | None = None    # None = the field's own range
+        self.probe_node_id: int | None = None   # node the probe marks, kept across redraws
 
         self.setWindowTitle("fesolver - linear static FEA")
         self.resize(1280, 800)
@@ -87,10 +108,15 @@ class MainWindow(QMainWindow):
             self.plotter.iren.add_observer("LeftButtonReleaseEvent", self._on_left_release)
 
         splitter = QSplitter(self)
-        splitter.addWidget(self._build_side_panel())
+        side = QScrollArea(self)                # the panels are taller than a laptop screen
+        side.setWidget(self._build_side_panel())
+        side.setWidgetResizable(True)
+        side.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        side.setMinimumWidth(side.widget().sizeHint().width() + 20)   # room for the v-scrollbar
+        splitter.addWidget(side)
         splitter.addWidget(self.plotter.interactor)
         splitter.setStretchFactor(1, 1)
-        splitter.setSizes([300, 980])
+        splitter.setSizes([340, 940])
         self.setCentralWidget(splitter)
         self._build_menu()
         self.statusBar().showMessage("Open a volume mesh to start (File > Open mesh)")
@@ -149,13 +175,65 @@ class MainWindow(QMainWindow):
 
         lay.addWidget(self._build_run_panel(panel))
 
-        # placeholder so the workflow order is visible; filled in by S6
-        box = QGroupBox("Results", panel)
-        QVBoxLayout(box).addWidget(QLabel("Coming soon", box))
-        box.setEnabled(False)
-        lay.addWidget(box)
+        lay.addWidget(self._build_results_panel(panel))
         lay.addStretch(1)
         return panel
+
+    def _build_results_panel(self, parent: QWidget) -> QGroupBox:
+        box = self.results_box = QGroupBox("Results", parent)
+        form = QFormLayout(box)
+        self.field_combo = QComboBox(box)
+        self.field_combo.setToolTip("Result quantity to contour")
+        self.field_combo.currentTextChanged.connect(self._on_field_changed)
+        form.addRow("Field:", self.field_combo)
+
+        self.deform_slider = QSlider(Qt.Orientation.Horizontal, box)
+        self.deform_slider.setRange(0, SLIDER_STEPS)
+        self.deform_slider.setValue(SLIDER_STEPS // 2)
+        self.deform_slider.setToolTip("Deformation scale: 0 (undeformed) to twice the automatic "
+                                      "scale (middle)")
+        self.deform_slider.valueChanged.connect(self._on_slider_moved)
+        self.deform_spin = QDoubleSpinBox(box)
+        self.deform_spin.setRange(0.0, 1e12)
+        self.deform_spin.setDecimals(3)
+        self.deform_spin.setKeyboardTracking(False)     # apply on Enter / focus out, not per key
+        self.deform_spin.setToolTip("Exact deformation scale (1 = true scale)")
+        self.deform_spin.valueChanged.connect(self._on_deform_spin)
+        self.auto_scale_button = QPushButton("Auto", box)
+        self.auto_scale_button.setToolTip("Largest displacement drawn at 10 % of the model size")
+        self.auto_scale_button.clicked.connect(lambda: self.set_deform_scale(self.auto_scale))
+        row = QHBoxLayout()
+        row.addWidget(self.deform_spin, 1)
+        row.addWidget(self.auto_scale_button)
+        form.addRow("Deformation:", self.deform_slider)
+        form.addRow("Scale:", row)
+
+        self.legend_auto = QCheckBox("Auto range", box)
+        self.legend_auto.setChecked(True)
+        self.legend_auto.toggled.connect(self._on_legend_auto)
+        self.legend_unit = QLabel("", box)
+        self.legend_min, self.legend_max = QLineEdit(box), QLineEdit(box)
+        for edit in (self.legend_min, self.legend_max):
+            edit.setEnabled(False)
+            edit.editingFinished.connect(
+                lambda: self.set_legend_range(self.legend_min.text(), self.legend_max.text()))
+        row = QHBoxLayout()
+        row.addWidget(self.legend_auto)
+        row.addWidget(self.legend_unit, 1)
+        form.addRow("Legend:", row)
+        form.addRow("Min:", self.legend_min)
+        form.addRow("Max:", self.legend_max)
+
+        self.probe_info = QLabel("Click the contour to probe a value.", box)
+        self.probe_info.setWordWrap(True)
+        form.addRow(self.probe_info)
+        self.show_results_button = QPushButton("Show results", box)
+        self.show_results_button.setToolTip("Back to the contour plot")
+        self.show_results_button.clicked.connect(self.show_results_view)
+        self.show_results_button.setEnabled(False)
+        form.addRow(self.show_results_button)
+        box.setEnabled(False)                   # until a run succeeds
+        return box
 
     def _build_run_panel(self, parent: QWidget) -> QGroupBox:
         box = QGroupBox("Run", parent)
@@ -259,6 +337,7 @@ class MainWindow(QMainWindow):
             f"{path.name}\n{mesh.n_nodes} nodes, {mesh.n_elements} tets, {n_faces} faces")
         self.faces = FaceSelection(mesh)
         self.results = None
+        self._update_results_panel()
         self._draw_model()
         self.supports_box.setEnabled(True)
         self.loads_box.setEnabled(True)
@@ -280,10 +359,16 @@ class MainWindow(QMainWindow):
         self._update_selection_view()
 
     def click_at(self, x: int, y: int, additive: bool = False) -> None:
-        """A click at VTK display pixel (x, y), measured from the bottom-left."""
-        if self.mesh is None or self.showing_results:
+        """A click at VTK display pixel (x, y), measured from the bottom-left.
+
+        Model view: picks a face. Results view: probes the value at the nearest node.
+        """
+        if self.mesh is None or self._running:
             return
-        self.pick_tri(pick_tri(self.plotter, x, y), additive)
+        if self.showing_results:
+            self.probe(probe_node(self.plotter, x, y))
+        else:
+            self.pick_tri(pick_tri(self.plotter, x, y), additive)
 
     def clear_selection(self) -> None:
         if self.faces is not None:
@@ -384,6 +469,7 @@ class MainWindow(QMainWindow):
         """The study changed: old results no longer apply; show the model with its glyphs."""
         self.results = None
         self.run_status.setText("")
+        self._update_results_panel()
         if self.mesh is not None:
             self._draw_model()
 
@@ -396,6 +482,7 @@ class MainWindow(QMainWindow):
             show_mesh(self.plotter, self.mesh)
         self.showing_results = False
         self.show_model_button.setEnabled(False)
+        self._update_results_panel()
         add_support_glyphs(self.plotter, self.mesh, self.setup.supports)
         add_force_arrows(self.plotter, self.mesh, self.setup.loads)
         self._update_selection_view()           # highlight + label + render
@@ -472,6 +559,7 @@ class MainWindow(QMainWindow):
                   self.loads_box, self.run_button):
             w.setEnabled(not busy)
         self.show_model_button.setEnabled(not busy and self.showing_results)
+        self._update_results_panel()
         self.run_progress.setVisible(busy)
         self.menuBar().setEnabled(not busy)
 
@@ -479,13 +567,20 @@ class MainWindow(QMainWindow):
         if self._closed:
             return
         self.results = results
-        field = next(iter(results.scalar_fields()))     # von Mises first
-        self.plotter.clear()
-        self.plotter.add_axes()
-        show_results(self.plotter, self.mesh, results, field)
+        self.auto_scale = auto_deform_scale(self.mesh, results)
+        self.probe_node_id = None
+        self._reset_legend()
+        old = self.field_combo.currentText()
+        self.field_combo.blockSignals(True)     # one draw below, not one per item
+        self.field_combo.clear()
+        self.field_combo.addItems(list(results.scalar_fields()))
+        if old and self.field_combo.findText(old) >= 0:
+            self.field_combo.setCurrentText(old)    # re-run: keep the field being looked at
+        self.field_combo.blockSignals(False)
+        self._set_scale_widgets(self.auto_scale)
         self.showing_results = True
-        self.plotter.render()
-        self.run_status.setText(f"Solved in {seconds:.2f} s. Showing {field}.")
+        self._draw_results(reset_camera=True)
+        self.run_status.setText(f"Solved in {seconds:.2f} s.")
         self.statusBar().showMessage(f"Solved in {seconds:.2f} s")
 
     def _on_run_failed(self, message: str, details: str) -> None:
@@ -508,6 +603,129 @@ class MainWindow(QMainWindow):
         if self.mesh is not None and not self._running:
             self._draw_model()
             self.show_model_button.setEnabled(False)
+
+    # ------------------------------------------------------------------------- results (S6)
+    def show_results_view(self) -> None:
+        """Back from the model view to the contour of the kept results."""
+        if self.results is not None and not self._running:
+            self.showing_results = True
+            self._draw_results()
+
+    def _update_results_panel(self) -> None:
+        has = self.results is not None and not self._running
+        self.results_box.setEnabled(has)
+        self.show_results_button.setEnabled(has and not self.showing_results)
+        if self.results is None:
+            self.probe_node_id = None
+            self.probe_info.setText("Click the contour to probe a value.")
+
+    def _draw_results(self, reset_camera: bool = False) -> None:
+        """The results view, drawn from the panel's current field, scale and legend range."""
+        assert self.mesh is not None and self.results is not None
+        field = self.field_combo.currentText()
+        if "results" not in self.plotter.renderer.actors:   # coming from the model view
+            self.plotter.clear()
+            self.plotter.add_axes()
+        show_results(self.plotter, self.mesh, self.results, field,
+                     deform_scale=self.deform_scale, clim=self.legend_range)
+        self.legend_unit.setText(f"[{field_unit(field)}]" if field_unit(field) else "")
+        if self.legend_range is None:           # show the range in use
+            lo, hi = self.plotter.renderer.actors["results"].GetMapper().GetScalarRange()
+            self.legend_min.setText(f"{lo:.6g}")
+            self.legend_max.setText(f"{hi:.6g}")
+        self._show_probe()
+        self.show_model_button.setEnabled(not self._running)
+        self._update_results_panel()
+        if reset_camera:
+            self.plotter.reset_camera()
+        self.plotter.render()
+
+    def _on_field_changed(self, field: str) -> None:
+        if not field or self.results is None:
+            return
+        self._reset_legend()                    # units differ between fields: back to auto
+        self.showing_results = True
+        self._draw_results()
+
+    # deformation scale: the slider is coarse (0..2x auto), the spin box exact; both feed this
+    def set_deform_scale(self, scale: float) -> None:
+        self._set_scale_widgets(scale)
+        if self.showing_results and self.results is not None:
+            self._draw_results()
+
+    def _set_scale_widgets(self, scale: float) -> None:
+        self.deform_scale = max(0.0, float(scale))
+        pos = round(SLIDER_STEPS / 2 * self.deform_scale / self.auto_scale) if self.auto_scale else 0
+        for w, v in ((self.deform_slider, min(max(pos, 0), SLIDER_STEPS)),
+                     (self.deform_spin, self.deform_scale)):
+            w.blockSignals(True)
+            w.setValue(v)
+            w.blockSignals(False)
+
+    def _on_slider_moved(self, pos: int) -> None:
+        self.set_deform_scale(self.auto_scale * pos / (SLIDER_STEPS / 2))
+
+    def _on_deform_spin(self, value: float) -> None:
+        self.set_deform_scale(value)
+
+    # legend range
+    def _reset_legend(self) -> None:
+        self.legend_range = None
+        self.legend_auto.blockSignals(True)
+        self.legend_auto.setChecked(True)
+        self.legend_auto.blockSignals(False)
+        self._legend_edits_enabled(False)
+
+    def _legend_edits_enabled(self, enabled: bool) -> None:
+        self.legend_min.setEnabled(enabled)
+        self.legend_max.setEnabled(enabled)
+
+    def _on_legend_auto(self, auto: bool) -> None:
+        self._legend_edits_enabled(not auto)
+        if auto:
+            self.legend_range = None
+            if self.showing_results and self.results is not None:
+                self._draw_results()
+
+    def set_legend_range(self, lo: str, hi: str) -> None:
+        """Fix the colour range to [lo, hi] (text, in the field's units). Ignored on Auto."""
+        if self.legend_auto.isChecked() or self.results is None:
+            return
+        try:
+            lo_v, hi_v = float(lo), float(hi)
+        except ValueError:
+            self.report_error(f"Legend range must be two numbers, got {lo!r} and {hi!r}.")
+            return
+        if not lo_v < hi_v:
+            self.report_error(f"Legend minimum ({lo_v:g}) must be below the maximum ({hi_v:g}).")
+            return
+        if self.legend_range == (lo_v, hi_v):
+            return                              # editingFinished fires for both edits
+        self.legend_range = (lo_v, hi_v)
+        if self.showing_results:
+            self._draw_results()
+
+    # probe
+    def probe(self, node: int | None) -> None:
+        """Mark mesh node `node` and show the current field's value there (None clears)."""
+        self.probe_node_id = node
+        self._show_probe()
+        self.plotter.render()
+
+    def _show_probe(self) -> None:
+        node, results = self.probe_node_id, self.results
+        if node is None or results is None or not self.showing_results:
+            mark_probe(self.plotter, None)
+            self.probe_info.setText("Click the contour to probe a value.")
+            return
+        field = self.field_combo.currentText()
+        value = float(results.scalar_fields()[field][node])
+        unit = field_unit(field)
+        name = field.rpartition("[")[0].strip() if unit else field
+        text = f"{value:.4g} {unit}".strip()
+        mark_probe(self.plotter, node, text)
+        x, y, z = self.mesh.nodes[node]
+        self.probe_info.setText(f"Node {node} at ({x:.4g}, {y:.4g}, {z:.4g}) m\n{name}: {text}")
 
     def closeEvent(self, event) -> None:  # noqa: N802 (Qt override)
         self._closed = True
