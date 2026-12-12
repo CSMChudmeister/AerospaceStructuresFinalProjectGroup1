@@ -1,4 +1,4 @@
-"""Unit tests for the solver module (X1: tet4, X2: assembly, X3: Dirichlet + direct solve, X4: reactions + singularity)."""
+"""Unit tests for the solver module (X1: tet4, X2: assembly, X3: Dirichlet + direct solve, X4: reactions + singularity, X5: CG + preconditioner)."""
 import dataclasses
 
 import numpy as np
@@ -721,9 +721,53 @@ def test_solve_static_validates_bcs_and_method():
     valid_vals = np.zeros(3, dtype=np.float64)
     valid_force = np.zeros(n_dofs, dtype=np.float64)
 
-    with pytest.raises(NotImplementedError):
+    with pytest.raises(ValueError, match="rtol"):
         solve_static(
-            mesh, mat, BoundaryConditions(valid_fixed, valid_vals, valid_force), method="cg"
+            mesh,
+            mat,
+            BoundaryConditions(valid_fixed, valid_vals, valid_force),
+            method="cg",
+            rtol=0.0,
+        )
+    with pytest.raises(ValueError, match="rtol"):
+        solve_static(
+            mesh,
+            mat,
+            BoundaryConditions(valid_fixed, valid_vals, valid_force),
+            method="cg",
+            rtol=float("nan"),
+        )
+    with pytest.raises(ValueError, match="rtol"):
+        solve_static(
+            mesh,
+            mat,
+            BoundaryConditions(valid_fixed, valid_vals, valid_force),
+            method="cg",
+            rtol=1e-4,
+        )
+    with pytest.raises(ValueError, match="maxiter"):
+        solve_static(
+            mesh,
+            mat,
+            BoundaryConditions(valid_fixed, valid_vals, valid_force),
+            method="cg",
+            maxiter=0,
+        )
+    with pytest.raises(ValueError, match="rtol"):
+        solve_static(
+            mesh,
+            mat,
+            BoundaryConditions(valid_fixed, valid_vals, valid_force),
+            method="cg",
+            rtol=1e-4,
+        )
+    with pytest.raises(ValueError, match="maxiter"):
+        solve_static(
+            mesh,
+            mat,
+            BoundaryConditions(valid_fixed, valid_vals, valid_force),
+            method="cg",
+            maxiter=True,  # type: ignore[arg-type]
         )
 
     with pytest.raises(ValueError, match="method"):
@@ -733,6 +777,18 @@ def test_solve_static_validates_bcs_and_method():
             BoundaryConditions(valid_fixed, valid_vals, valid_force),
             method="gmres",  # type: ignore[arg-type]
         )
+
+    # method="direct" ignores unused CG options
+    all_fixed = np.arange(n_dofs, dtype=np.int64)
+    sol_direct_unused_cg = solve_static(
+        mesh,
+        mat,
+        BoundaryConditions(all_fixed, np.zeros(n_dofs), np.zeros(n_dofs)),
+        method="direct",
+        rtol=0.0,
+        maxiter=0,
+    )
+    assert sol_direct_unused_cg.displacement.shape == (mesh.n_nodes, 3)
 
     # Duplicate fixed DOFs
     with pytest.raises(ValueError, match="unique"):
@@ -855,6 +911,330 @@ def test_partition_dirichlet_no_fixed_dofs_and_unsorted_dofs():
             sp.csr_matrix((3, 4)),
             BoundaryConditions(np.empty(0, dtype=np.int64), np.empty(0), np.zeros(3)),
         )
+
+
+# ----------------------------------------------------------------------------- X5: CG + preconditioner
+def test_cg_matches_direct_on_3d_patch_test():
+    mat = _steel()
+    lx, ly, lz = 1.2, 0.8, 0.6
+    mesh = make_box_mesh(nx=3, ny=3, nz=3, lx=lx, ly=ly, lz=lz)
+
+    boundary_nodes = np.unique(mesh.surface_tris.ravel())
+    u0 = np.array([2.0e-3, -1.0e-3, 3.0e-3], dtype=np.float64)
+    grad_u = np.array(
+        [
+            [1.0e-3, 2.0e-3, -1.0e-3],
+            [-1.5e-3, 0.5e-3, 2.5e-3],
+            [2.0e-3, -2.0e-3, -0.8e-3],
+        ],
+        dtype=np.float64,
+    )
+    u_exact = u0[None, :] + mesh.nodes @ grad_u.T
+
+    bcs = BoundaryConditions(
+        fixed_dofs=dofs_of(boundary_nodes),
+        fixed_values=u_exact[boundary_nodes].ravel(),
+        force=np.zeros(3 * mesh.n_nodes, dtype=np.float64),
+    )
+
+    sol_direct = solve_static(mesh, mat, bcs, method="direct")
+    sol_cg = solve_static(mesh, mat, bcs, method="cg")
+
+    np.testing.assert_allclose(sol_cg.displacement, u_exact, atol=1e-8)
+    np.testing.assert_allclose(sol_cg.displacement, sol_direct.displacement, rtol=1e-7, atol=1e-10)
+    np.testing.assert_allclose(sol_cg.reactions, sol_direct.reactions, rtol=1e-6, atol=1e-5)
+
+
+def test_cg_matches_direct_on_tension_and_cantilever_bending():
+    mat = _steel()
+    lx, ly, lz = 1.0, 0.2, 0.1
+    mesh = make_box_mesh(nx=6, ny=2, nz=2, lx=lx, ly=ly, lz=lz)
+    n_dofs = 3 * mesh.n_nodes
+
+    # 1. Uniaxial tension with minimal 6-DOF statically determinate supports
+    x0_nodes = np.flatnonzero(np.isclose(mesh.nodes[:, 0], 0.0))
+    origin_node = int(
+        np.flatnonzero(np.all(np.isclose(mesh.nodes, [0.0, 0.0, 0.0]), axis=1))[0]
+    )
+    y_edge_node = int(
+        np.flatnonzero(np.all(np.isclose(mesh.nodes, [0.0, ly, 0.0]), axis=1))[0]
+    )
+    fixed_tension = np.unique(
+        np.concatenate(
+            [
+                3 * x0_nodes + 0,
+                np.array([3 * origin_node + 1, 3 * origin_node + 2, 3 * y_edge_node + 2]),
+            ]
+        )
+    )
+    tri_centers = mesh.nodes[mesh.surface_tris].mean(axis=1)
+    x_max_tris = np.isclose(tri_centers[:, 0], lx)
+    force_tension = _consistent_face_traction_force(
+        mesh, x_max_tris, np.array([100.0e6, 0.0, 0.0])
+    )
+    bcs_tension = BoundaryConditions(
+        fixed_dofs=fixed_tension,
+        fixed_values=np.zeros(len(fixed_tension), dtype=np.float64),
+        force=force_tension,
+    )
+
+    sol_t_dir = solve_static(mesh, mat, bcs_tension, method="direct")
+    sol_t_cg = solve_static(mesh, mat, bcs_tension, method="cg")
+    np.testing.assert_allclose(sol_t_cg.displacement, sol_t_dir.displacement, rtol=1e-7, atol=1e-12)
+    np.testing.assert_allclose(sol_t_cg.reactions, sol_t_dir.reactions, rtol=1e-6, atol=1e-5)
+
+    # 2. Cantilever bending with clamped x=0 face and tip transverse + lateral load
+    fixed_bend = dofs_of(x0_nodes)
+    xmax_nodes = np.flatnonzero(np.isclose(mesh.nodes[:, 0], lx))
+    force_bend = np.zeros(n_dofs, dtype=np.float64)
+    force_bend[3 * xmax_nodes + 2] = -250.0
+    force_bend[3 * xmax_nodes + 1] = 100.0
+    bcs_bend = BoundaryConditions(
+        fixed_dofs=fixed_bend,
+        fixed_values=np.zeros(len(fixed_bend), dtype=np.float64),
+        force=force_bend,
+    )
+
+    sol_b_dir = solve_static(mesh, mat, bcs_bend, method="direct")
+    sol_b_cg = solve_static(mesh, mat, bcs_bend, method="cg")
+
+    is_fixed_bend = np.zeros(n_dofs, dtype=bool)
+    is_fixed_bend[fixed_bend] = True
+    free_bend = np.flatnonzero(~is_fixed_bend)
+    assert np.all(sol_b_cg.reactions.ravel()[free_bend] == 0.0)
+    np.testing.assert_allclose(sol_b_cg.displacement, sol_b_dir.displacement, rtol=1e-7, atol=1e-12)
+    np.testing.assert_allclose(sol_b_cg.reactions, sol_b_dir.reactions, rtol=1e-6, atol=1e-5)
+    np.testing.assert_allclose(
+        sol_b_cg.reactions.sum(axis=0),
+        -force_bend.reshape(mesh.n_nodes, 3).sum(axis=0),
+        atol=1e-6,
+    )
+
+
+def test_cg_matches_direct_with_nonzero_prescribed_bcs_and_edge_cases():
+    mat = _steel()
+    mesh = make_box_mesh(nx=3, ny=2, nz=2, lx=0.6, ly=0.3, lz=0.2)
+    n_dofs = 3 * mesh.n_nodes
+
+    x0_nodes = np.flatnonzero(np.isclose(mesh.nodes[:, 0], 0.0))
+    xmax_nodes = np.flatnonzero(np.isclose(mesh.nodes[:, 0], 0.6))
+    fixed_dofs = np.concatenate([dofs_of(x0_nodes), 3 * xmax_nodes + 0])
+    fixed_values = np.concatenate(
+        [np.zeros(3 * len(x0_nodes), dtype=np.float64), np.full(len(xmax_nodes), 2.5e-4)]
+    )
+    force = np.zeros(n_dofs, dtype=np.float64)
+    force[3 * xmax_nodes + 2] = -500.0
+    bcs = BoundaryConditions(fixed_dofs=fixed_dofs, fixed_values=fixed_values, force=force)
+
+    sol_dir = solve_static(mesh, mat, bcs, method="direct")
+    sol_cg = solve_static(mesh, mat, bcs, method="cg")
+
+    np.testing.assert_allclose(sol_cg.displacement.ravel()[fixed_dofs], fixed_values, atol=1e-15)
+    np.testing.assert_allclose(sol_cg.displacement, sol_dir.displacement, rtol=1e-7, atol=1e-12)
+    np.testing.assert_allclose(sol_cg.reactions, sol_dir.reactions, rtol=1e-6, atol=1e-5)
+
+    # All DOFs fixed edge case should work cleanly under method="cg"
+    all_fixed_bcs = BoundaryConditions(
+        fixed_dofs=np.arange(n_dofs, dtype=np.int64),
+        fixed_values=np.linspace(-1e-4, 1e-4, n_dofs),
+        force=np.zeros(n_dofs, dtype=np.float64),
+    )
+    sol_all_dir = solve_static(mesh, mat, all_fixed_bcs, method="direct")
+    sol_all_cg = solve_static(mesh, mat, all_fixed_bcs, method="cg")
+    np.testing.assert_array_equal(sol_all_cg.displacement, sol_all_dir.displacement)
+    np.testing.assert_allclose(sol_all_cg.reactions, sol_all_dir.reactions, rtol=1e-12, atol=1e-9)
+
+    # Pure rigid translation prescribed on x=0 + near-incompressible material
+    shift = np.tile(np.array([1.0, -0.5, 0.25]), len(x0_nodes))
+    bcs_shift = BoundaryConditions(
+        fixed_dofs=dofs_of(x0_nodes),
+        fixed_values=shift,
+        force=np.zeros(n_dofs, dtype=np.float64),
+    )
+    sol_shift_cg = solve_static(mesh, mat, bcs_shift, method="cg")
+    expected_u = np.tile(np.array([1.0, -0.5, 0.25]), (mesh.n_nodes, 1))
+    np.testing.assert_allclose(sol_shift_cg.displacement, expected_u, atol=1e-8)
+
+    rubber = Material(
+        name="NearIncompressible", youngs_modulus=1e6, poissons_ratio=0.499999, density=1000.0
+    )
+    force_rubber = np.zeros(n_dofs, dtype=np.float64)
+    force_rubber[3 * xmax_nodes + 0] = 10.0
+    bcs_rubber = BoundaryConditions(
+        fixed_dofs=dofs_of(x0_nodes),
+        fixed_values=np.zeros(3 * len(x0_nodes), dtype=np.float64),
+        force=force_rubber,
+    )
+    sol_rubber_dir = solve_static(mesh, rubber, bcs_rubber, method="direct")
+    sol_rubber_cg = solve_static(mesh, rubber, bcs_rubber, method="cg")
+    np.testing.assert_allclose(
+        sol_rubber_cg.displacement, sol_rubber_dir.displacement, rtol=1e-6, atol=1e-10
+    )
+
+
+def test_cg_raises_value_error_on_singular_meshes_and_nonconvergence():
+    mat = _steel()
+    mesh = make_box_mesh(nx=2, ny=2, nz=2, lx=0.5, ly=0.3, lz=0.2)
+    n_dofs = 3 * mesh.n_nodes
+
+    # 1. Completely unconstrained mesh (zero and non-zero load)
+    for force in (np.zeros(n_dofs), np.ones(n_dofs) * 100.0):
+        bcs_unconstrained = BoundaryConditions(
+            fixed_dofs=np.empty(0, dtype=np.int64),
+            fixed_values=np.empty(0, dtype=np.float64),
+            force=force,
+        )
+        with pytest.raises(ValueError, match="(?i)singular|support|rigid-body"):
+            solve_static(mesh, mat, bcs_unconstrained, method="cg")
+
+    # 2. Fewer than 6 fixed DOFs
+    bcs_one_node = BoundaryConditions(
+        fixed_dofs=dofs_of(np.array([0])),
+        fixed_values=np.zeros(3, dtype=np.float64),
+        force=np.zeros(n_dofs, dtype=np.float64),
+    )
+    with pytest.raises(ValueError, match="(?i)singular|support|rigid-body"):
+        solve_static(mesh, mat, bcs_one_node, method="cg")
+
+    # 3. 6+ fixed DOFs leaving a rigid-body mode (collinear nodes, zero and non-zero load)
+    edge_nodes = np.flatnonzero(
+        np.isclose(mesh.nodes[:, 1], 0.0) & np.isclose(mesh.nodes[:, 2], 0.0)
+    )
+    collinear_dofs = dofs_of(edge_nodes)
+    top_node = int(np.flatnonzero(np.all(np.isclose(mesh.nodes, [0.5, 0.3, 0.2]), axis=1))[0])
+    torque_force = np.zeros(n_dofs, dtype=np.float64)
+    torque_force[3 * top_node + 2] = 100.0
+    for force in (np.zeros(n_dofs), torque_force):
+        bcs_collinear = BoundaryConditions(
+            fixed_dofs=collinear_dofs,
+            fixed_values=np.zeros(len(collinear_dofs), dtype=np.float64),
+            force=force,
+        )
+        with pytest.raises(ValueError, match="(?i)singular|support|rigid-body"):
+            solve_static(mesh, mat, bcs_collinear, method="cg")
+
+    # 4. Only x/y fixed on x=0 face -> rigid translation in z
+    x0_nodes = np.flatnonzero(np.isclose(mesh.nodes[:, 0], 0.0))
+    xy_only_dofs = np.sort(np.concatenate([3 * x0_nodes + 0, 3 * x0_nodes + 1]))
+    with pytest.raises(ValueError, match="(?i)singular|support|rigid-body"):
+        solve_static(
+            mesh,
+            mat,
+            BoundaryConditions(xy_only_dofs, np.zeros(len(xy_only_dofs)), np.zeros(n_dofs)),
+            method="cg",
+        )
+
+    # 5. Disconnected component with unconstrained second box
+    box_a = make_box_mesh(nx=1, ny=1, nz=1, lx=0.2, ly=0.2, lz=0.2)
+    box_b = make_box_mesh(nx=1, ny=1, nz=1, lx=0.2, ly=0.2, lz=0.2)
+    disc_mesh = Mesh.from_tets(
+        np.vstack([box_a.nodes, box_b.nodes + np.array([1.0, 0.0, 0.0])]),
+        np.vstack([box_a.elements, box_b.elements + box_a.n_nodes]),
+    )
+    with pytest.raises(ValueError, match="(?i)singular|support|rigid-body"):
+        solve_static(
+            disc_mesh,
+            mat,
+            BoundaryConditions(
+                dofs_of(np.arange(box_a.n_nodes)),
+                np.zeros(3 * box_a.n_nodes),
+                np.zeros(3 * disc_mesh.n_nodes),
+            ),
+            method="cg",
+        )
+
+    # 6. Hinge-connected tets sharing only one edge (zero load AND non-zero load)
+    hinge_nodes = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [-1.0, 0.0, 0.0],
+            [-1.0, 0.5, 0.5],
+        ],
+        dtype=np.float64,
+    )
+    hinge_elems = np.array([[0, 1, 2, 3], [4, 5, 2, 3]], dtype=np.int64)
+    hinge_mesh = Mesh.from_tets(hinge_nodes, hinge_elems)
+    hinge_force = np.zeros(3 * hinge_mesh.n_nodes, dtype=np.float64)
+    hinge_force[3 * 4 + 1] = 100.0
+    for f_hinge in (np.zeros(3 * hinge_mesh.n_nodes, dtype=np.float64), hinge_force):
+        with pytest.raises(ValueError, match="(?i)converge|singular|residual|equilibrium|hinge|mechanism"):
+            solve_static(
+                hinge_mesh,
+                mat,
+                BoundaryConditions(
+                    dofs_of(np.array([0, 1, 2, 3])),
+                    np.zeros(12, dtype=np.float64),
+                    f_hinge,
+                ),
+                method="cg",
+            )
+
+    # 7. Vertex-pinched ball-joint tets (sharing 1 vertex) with zero load raises ValueError
+    ball_nodes = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [-1.0, 0.0, 0.0],
+            [0.0, -1.0, 0.0],
+            [0.0, 0.0, -1.0],
+        ],
+        dtype=np.float64,
+    )
+    ball_elems = np.array([[0, 1, 2, 3], [0, 4, 5, 6]], dtype=np.int64)
+    ball_mesh = Mesh.from_tets(ball_nodes, ball_elems)
+    with pytest.raises(ValueError, match="(?i)singular|mechanism|pinched|support"):
+        solve_static(
+            ball_mesh,
+            mat,
+            BoundaryConditions(
+                dofs_of(np.array([0, 1, 2, 3])),
+                np.zeros(12, dtype=np.float64),
+                np.zeros(3 * ball_mesh.n_nodes, dtype=np.float64),
+            ),
+            method="cg",
+        )
+
+    # Valid vertex-pinched mesh where both parts are properly supported solves cleanly
+    ball_force = np.zeros(3 * ball_mesh.n_nodes, dtype=np.float64)
+    ball_force[3 * 4 + 1] = 25.0
+    ball_bcs_valid = BoundaryConditions(
+        fixed_dofs=dofs_of(np.array([1, 2, 3, 5, 6])),
+        fixed_values=np.zeros(15, dtype=np.float64),
+        force=ball_force,
+    )
+    sol_ball_dir = solve_static(ball_mesh, mat, ball_bcs_valid, method="direct")
+    sol_ball_cg = solve_static(ball_mesh, mat, ball_bcs_valid, method="cg")
+    np.testing.assert_allclose(sol_ball_cg.displacement, sol_ball_dir.displacement, rtol=1e-8)
+
+    # 8. Extreme stiffness/force scaling solves cleanly with scalar-normalized CG
+    stiff_mat = Material(name="Extreme", youngs_modulus=1e20, poissons_ratio=0.3, density=1000.0)
+    xmax_nodes = np.flatnonzero(np.isclose(mesh.nodes[:, 0], 0.5))
+    tiny_load = np.zeros(n_dofs, dtype=np.float64)
+    tiny_load[3 * xmax_nodes + 2] = -1e-12
+    bcs_scaled = BoundaryConditions(
+        fixed_dofs=dofs_of(x0_nodes),
+        fixed_values=np.zeros(3 * len(x0_nodes), dtype=np.float64),
+        force=tiny_load,
+    )
+    sol_scaled_dir = solve_static(mesh, stiff_mat, bcs_scaled, method="direct")
+    sol_scaled_cg = solve_static(mesh, stiff_mat, bcs_scaled, method="cg")
+    np.testing.assert_allclose(sol_scaled_cg.displacement, sol_scaled_dir.displacement, rtol=1e-7)
+
+    # 9. Non-convergence when maxiter is too small raises ValueError
+    load = np.zeros(n_dofs, dtype=np.float64)
+    load[3 * xmax_nodes + 2] = -100.0
+    bcs_valid = BoundaryConditions(
+        fixed_dofs=dofs_of(x0_nodes),
+        fixed_values=np.zeros(3 * len(x0_nodes), dtype=np.float64),
+        force=load,
+    )
+    with pytest.raises(ValueError, match="(?i)converge"):
+        solve_static(mesh, mat, bcs_valid, method="cg", maxiter=1)
 
 
 # ----------------------------------------------------------------------------- X4: Reactions + equilibrium + singularity

@@ -1,6 +1,7 @@
 """Linear static solve K u = f. Owner: Xander.  Spec: spec/SPEC-solver.md"""
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Literal
 
 import numpy as np
@@ -23,6 +24,13 @@ _SINGULAR_PIVOT_RTOL = 1e-10
 _SINGULAR_NULL_RESIDUAL_RTOL = 1e-12
 # Cancellation tolerance relative to sum(|K| @ |u|) for rigid-body-like prescribed shifts.
 _EQUIL_KU_RTOL = 1e-11
+# CG defaults and validation thresholds.
+_DEFAULT_CG_RTOL = 1e-10
+_CG_MAX_RTOL = 1e-6
+_CG_MIN_DEFAULT_MAXITER = 1000
+_CG_MAX_DEFAULT_MAXITER = 50_000
+_CG_RBM_SV_RTOL = 1e-10
+_CG_RESIDUAL_CHECK_FACTOR = 10.0
 
 
 def _validate_real_1d(
@@ -181,6 +189,240 @@ def _solve_direct(K_ff: sp.csr_matrix, rhs: FloatArray) -> FloatArray:
     return u_free
 
 
+def _validate_cg_options(rtol: float, maxiter: int | None) -> tuple[float, int | None]:
+    """Validate optional CG solver parameters against equilibrium tolerances."""
+    if (
+        isinstance(rtol, bool)
+        or not isinstance(rtol, (int, float, np.integer, np.floating))
+        or not np.isfinite(rtol)
+        or rtol <= 0.0
+        or rtol > _CG_MAX_RTOL
+    ):
+        raise ValueError(
+            f"rtol must be a finite float in (0, {_CG_MAX_RTOL:.0e}] to satisfy "
+            f"equilibrium tolerances, got {rtol!r}."
+        )
+    if maxiter is not None:
+        if (
+            isinstance(maxiter, bool)
+            or not isinstance(maxiter, (int, np.integer))
+            or int(maxiter) <= 0
+        ):
+            raise ValueError(f"maxiter must be a positive integer or None, got {maxiter!r}.")
+        maxiter = int(maxiter)
+    return float(rtol), maxiter
+
+
+def _rbm_rank_is_full(nodes: FloatArray, fixed_dofs_local: IntArray) -> bool:
+    """Return True if the 6 rigid-body modes have full rank on the given local fixed DOFs."""
+    if len(fixed_dofs_local) < 6:
+        return False
+    fixed_nodes_local = np.unique(fixed_dofs_local // 3)
+    if len(fixed_nodes_local) < 2:
+        return False
+
+    fixed_pts = np.asarray(nodes[fixed_nodes_local], dtype=np.float64)
+    rel = fixed_pts - np.mean(fixed_pts, axis=0, keepdims=True)
+    char_len = float(np.max(np.linalg.norm(rel, axis=1)))
+    if not np.isfinite(char_len) or char_len <= 0.0:
+        return False
+    r = rel / char_len
+
+    # Map global-within-subset node indices to compact index in fixed_nodes_local.
+    compact_node = np.searchsorted(fixed_nodes_local, fixed_dofs_local // 3)
+    axes = fixed_dofs_local % 3
+    modes = np.zeros((len(fixed_nodes_local), 3, 6), dtype=np.float64)
+    modes[:, 0, 0] = 1.0
+    modes[:, 1, 1] = 1.0
+    modes[:, 2, 2] = 1.0
+    modes[:, 1, 3] = -r[:, 2]
+    modes[:, 2, 3] = r[:, 1]
+    modes[:, 0, 4] = r[:, 2]
+    modes[:, 2, 4] = -r[:, 0]
+    modes[:, 0, 5] = -r[:, 1]
+    modes[:, 1, 5] = r[:, 0]
+
+    r_fixed = modes[compact_node, axes, :]
+    sv = np.linalg.svd(r_fixed, compute_uv=False)
+    return bool(sv[0] > 0.0 and sv[-1] > _CG_RBM_SV_RTOL * sv[0])
+
+
+def _check_pinched_face_components(
+    mesh: Mesh, elems: IntArray, is_fixed: np.ndarray, n_nodal_elem_comps: int
+) -> None:
+    """Detect edge-hinge or vertex-ball-joint mechanisms when face connectivity splits a nodal component."""
+    m = len(elems)
+    faces = np.vstack(
+        [elems[:, [0, 1, 2]], elems[:, [0, 1, 3]], elems[:, [0, 2, 3]], elems[:, [1, 2, 3]]]
+    )
+    faces.sort(axis=1)
+    elem_ids = np.tile(np.arange(m, dtype=np.int64), 4)
+    order = np.lexsort((faces[:, 2], faces[:, 1], faces[:, 0]))
+    sf = faces[order]
+    se = elem_ids[order]
+    same = np.all(sf[1:] == sf[:-1], axis=1)
+    e1 = se[:-1][same]
+    e2 = se[1:][same]
+    face_adj = sp.coo_matrix((np.ones(len(e1), dtype=np.int8), (e1, e2)), shape=(m, m))
+    n_face_comps, fc_labels = sp.csgraph.connected_components(face_adj, directed=False)
+    if n_face_comps <= n_nodal_elem_comps:
+        return
+
+    # At least one nodal component is pinched at a vertex or edge; verify each face-component
+    # has >= 6 independent constraints from its own fixed DOFs plus nodes shared with other parts.
+    fc_order = np.argsort(fc_labels, kind="mergesort")
+    sorted_fc = fc_labels[fc_order]
+    splits = np.flatnonzero(np.diff(sorted_fc)) + 1
+    fc_groups = np.split(fc_order, splits)
+
+    # Count how many distinct face-components touch each node.
+    node_fc_count = np.zeros(mesh.n_nodes, dtype=np.int64)
+    for fc_elems in fc_groups:
+        fc_nodes = np.unique(elems[fc_elems].ravel())
+        node_fc_count[fc_nodes] += 1
+    shared_node_mask = node_fc_count > 1
+
+    is_fixed_nodes = is_fixed.reshape(mesh.n_nodes, 3)
+    for fc_elems in fc_groups:
+        fc_nodes = np.unique(elems[fc_elems].ravel())
+        fc_dofs_free = ~is_fixed_nodes[fc_nodes]
+        if not np.any(fc_dofs_free):
+            continue
+        # Treat nodes shared with other face-components as constraining all 3 translations locally.
+        constrained_mask = is_fixed_nodes[fc_nodes] | shared_node_mask[fc_nodes, None]
+        local_fixed_dofs = np.flatnonzero(constrained_mask.ravel()).astype(np.int64, copy=False)
+        if not _rbm_rank_is_full(mesh.nodes[fc_nodes], local_fixed_dofs):
+            raise ValueError(
+                "Stiffness matrix is singular or under-constrained: mesh contains a "
+                "vertex-pinched or edge-hinge mechanism lacking 6 independent supports."
+            )
+
+
+def _check_rigid_body_constraints(
+    mesh: Mesh, is_fixed: np.ndarray, free_dofs: IntArray
+) -> None:
+    """Reject under-constrained meshes by checking rank of rigid-body modes on fixed DOFs per component."""
+    if len(free_dofs) == 0:
+        return
+    n_nodes = mesh.n_nodes
+    elems = np.asarray(mesh.elements, dtype=np.int64)
+    if len(elems) == 0:
+        raise ValueError(
+            "Stiffness matrix is singular: mesh has no elements and unconstrained "
+            "free DOFs allow rigid-body motion."
+        )
+
+    # Build undirected nodal connectivity from each tet's 3 edges from vertex 0.
+    src = np.repeat(elems[:, 0], 3)
+    dst = elems[:, 1:4].ravel()
+    adj = sp.coo_matrix(
+        (np.ones(len(src), dtype=np.int8), (src, dst)),
+        shape=(n_nodes, n_nodes),
+    )
+    _, labels = sp.csgraph.connected_components(adj, directed=False)
+
+    # Group nodes by component in O(N log N) instead of scanning labels per component.
+    node_order = np.argsort(labels, kind="mergesort")
+    sorted_labels = labels[node_order]
+    splits = np.flatnonzero(np.diff(sorted_labels)) + 1
+    comp_groups = np.split(node_order, splits)
+    comp_ids_sorted = sorted_labels[np.concatenate(([0], splits))]
+
+    free_comp_ids = set(np.unique(labels[free_dofs // 3]).tolist())
+    is_fixed_nodes = is_fixed.reshape(n_nodes, 3)
+
+    for comp_id, comp_nodes in zip(comp_ids_sorted.tolist(), comp_groups, strict=True):
+        if comp_id not in free_comp_ids:
+            continue
+        local_fixed_dofs = np.flatnonzero(is_fixed_nodes[comp_nodes].ravel()).astype(
+            np.int64, copy=False
+        )
+        if not _rbm_rank_is_full(mesh.nodes[comp_nodes], local_fixed_dofs):
+            raise ValueError(
+                "Stiffness matrix is singular or under-constrained: supports leave an "
+                "unconstrained rigid-body motion mode."
+            )
+
+    n_nodal_elem_comps = int(len(np.unique(labels[elems.ravel()])))
+    _check_pinched_face_components(mesh, elems, is_fixed, n_nodal_elem_comps)
+
+
+def _solve_cg(
+    K_ff: sp.csr_matrix,
+    rhs: FloatArray,
+    *,
+    rtol: float = _DEFAULT_CG_RTOL,
+    maxiter: int | None = None,
+    callback: Callable[[FloatArray], None] | None = None,
+) -> FloatArray:
+    """Solve K_ff u_f = rhs with scalar-normalized Jacobi-preconditioned Conjugate Gradient."""
+    if K_ff.shape[0] == 0:
+        return np.empty(0, dtype=np.float64)
+
+    diag = np.asarray(K_ff.diagonal(), dtype=np.float64)
+    if not np.all(np.isfinite(diag)) or np.any(diag <= 0.0):
+        raise ValueError(
+            "Stiffness matrix is singular: unconstrained or zero-stiffness free DOF "
+            "detected (missing or insufficient supports allowing rigid-body motion)."
+        )
+
+    rhs_norm = float(np.linalg.norm(rhs))
+    if not np.isfinite(rhs_norm):
+        raise ValueError("RHS norm overflowed to non-finite values.")
+    if rhs_norm == 0.0:
+        return np.zeros(K_ff.shape[0], dtype=np.float64)
+
+    k_scale = float(np.max(diag))
+    if not np.isfinite(k_scale) or k_scale <= 0.0:
+        raise ValueError("Stiffness diagonal scale is non-finite or non-positive.")
+    scaled_diag = diag / k_scale
+    if np.any(scaled_diag <= 0.0):
+        raise ValueError(
+            "Stiffness matrix is singular or severely scaled: diagonal entry underflowed."
+        )
+    inv_diag = 1.0 / scaled_diag
+    if not np.all(np.isfinite(inv_diag)):
+        raise ValueError("Jacobi preconditioner scaling overflowed to non-finite values.")
+
+    K_scaled = sp.csr_matrix((K_ff.data / k_scale, K_ff.indices, K_ff.indptr), shape=K_ff.shape)
+    b_unit = rhs / rhs_norm
+    preconditioner = sp.diags(inv_diag, format="csr")
+
+    effective_maxiter = (
+        min(_CG_MAX_DEFAULT_MAXITER, max(_CG_MIN_DEFAULT_MAXITER, 2 * K_ff.shape[0]))
+        if maxiter is None
+        else maxiter
+    )
+    y, info = spla.cg(
+        K_scaled,
+        b_unit,
+        rtol=rtol,
+        atol=0.0,
+        maxiter=effective_maxiter,
+        M=preconditioner,
+        callback=callback,
+    )
+    y = np.asarray(y, dtype=np.float64).reshape(-1)
+    if info != 0:
+        raise ValueError(
+            f"Conjugate Gradient solver failed to converge within {effective_maxiter} "
+            f"iterations (info={info}, rtol={rtol:.3e})."
+        )
+
+    u_free = (rhs_norm / k_scale) * y
+    if not np.all(np.isfinite(u_free)):
+        raise ValueError("Conjugate Gradient solver produced non-finite displacements.")
+
+    res_norm = float(np.linalg.norm(K_ff @ u_free - rhs))
+    if not np.isfinite(res_norm) or res_norm > max(_CG_RESIDUAL_CHECK_FACTOR * rtol, 1e-6) * rhs_norm:
+        raise ValueError(
+            "Conjugate Gradient solver failed residual verification "
+            f"(||K_ff u_f - rhs||={res_norm:.3e}, ||rhs||={rhs_norm:.3e}); "
+            "system may be singular or ill-conditioned."
+        )
+    return u_free
+
+
 def _verify_global_equilibrium(
     nodes: FloatArray,
     reactions: FloatArray,
@@ -233,8 +475,15 @@ def _verify_global_equilibrium(
             )
 
 
-def solve_static(mesh: Mesh, material: Material, bcs: BoundaryConditions, *,
-                 method: Literal["direct", "cg"] = "direct") -> Solution:
+def solve_static(
+    mesh: Mesh,
+    material: Material,
+    bcs: BoundaryConditions,
+    *,
+    method: Literal["direct", "cg"] = "direct",
+    rtol: float = _DEFAULT_CG_RTOL,
+    maxiter: int | None = None,
+) -> Solution:
     """Assemble sparse K (vectorised tet4 stiffness, COO->CSR), eliminate Dirichlet DOFs,
     solve the reduced linear system, and compute nodal reaction forces.
 
@@ -242,7 +491,10 @@ def solve_static(mesh: Mesh, material: Material, bcs: BoundaryConditions, *,
         mesh: Volume tet4 mesh with nodes of shape (N, 3) in metres.
         material: Linear-elastic material in SI units.
         bcs: DOF-level fixed_dofs (F,), fixed_values (F,) in m, and force (3N,) in N.
-        method: Linear solver ("direct" via SuperLU splu; "cg" reserved for task X5).
+        method: Linear solver ("direct" via Jacobi-equilibrated SuperLU splu, or
+            "cg" via symmetric Jacobi-preconditioned Conjugate Gradient).
+        rtol: Relative residual tolerance for `method="cg"` (default 1e-10).
+        maxiter: Optional maximum iterations for `method="cg"`.
 
     Returns:
         Solution with displacement of shape (N, 3) in m and reactions of shape (N, 3) in N
@@ -250,13 +502,13 @@ def solve_static(mesh: Mesh, material: Material, bcs: BoundaryConditions, *,
 
     Raises:
         ValueError: If inputs are invalid, if the system is singular due to missing or
-            insufficient supports allowing rigid-body motion, or if global equilibrium fails.
-        NotImplementedError: If `method='cg'` (task X5).
+            insufficient supports allowing rigid-body motion, if CG fails to converge,
+            or if global equilibrium fails.
     """
-    if method == "cg":
-        raise NotImplementedError("CG solver (method='cg') is not implemented yet (task X5).")
-    if method != "direct":
+    if method not in ("direct", "cg"):
         raise ValueError(f"Unknown solver method {method!r}; expected 'direct' or 'cg'.")
+    if method == "cg":
+        cg_rtol, cg_maxiter = _validate_cg_options(rtol, maxiter)
 
     K = assemble_stiffness(mesh, material)
     K_ff, rhs, free_dofs, u_full = _partition_dirichlet(K, bcs)
@@ -276,7 +528,15 @@ def solve_static(mesh: Mesh, material: Material, bcs: BoundaryConditions, *,
                 f"Stiffness matrix is singular due to missing or insufficient supports: "
                 f"{n_fixed} fixed DOF(s) cannot restrain all 6 rigid-body motion modes in 3D."
             )
-        u_full[free_dofs] = _solve_direct(K_ff, rhs)
+        if method == "direct":
+            u_full[free_dofs] = _solve_direct(K_ff, rhs)
+        else:
+            is_fixed = np.ones(n_dofs, dtype=bool)
+            is_fixed[free_dofs] = False
+            _check_rigid_body_constraints(mesh, is_fixed, free_dofs)
+            u_full[free_dofs] = _solve_cg(
+                K_ff, rhs, rtol=cg_rtol, maxiter=cg_maxiter
+            )
 
     n_nodes = mesh.n_nodes
     ku = K @ u_full

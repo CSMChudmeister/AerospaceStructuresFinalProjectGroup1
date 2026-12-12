@@ -134,16 +134,35 @@ Run pytest and ruff check when done and let send the results to me
 
 ---
 
-## Task X5 — CG + Preconditioner & 50k-Element Benchmark
-- **Date:**
+## Task X5 — CG Solver, Preconditioner & 50k-Element Benchmark
+- **Date:** 2026-12-12
 - **Branch:** `feat/solver-cg-benchmark`
-- **Skills Invoked:**
-- **Exact Prompt:**
-  >
+- **Skills Invoked:** `spec-driven-development`, `test-driven-development`, `incremental-implementation`, `performance-optimization`, `doubt-driven-development`
+- **Prompt:**
+  > Moving on to task X5 from tasks/todo.md. Can you check spec/SPEC-solver.md, src/fesolver/core/types.py, src/fesolver/solver/static.py, tests/test_solver.py, and docs/ first? Make sure you use the workspace skills for spec/TDD, performance, and double-checking the numbers.
+
+  > Only build X5 right now: add method="cg" with a preconditioner to solve_static, benchmark a 50k+ element mesh to make sure it solves in under 60 seconds, and write the benchmark results to docs/BENCHMARKS.md. Don't jump ahead to X6 (cantilever convergence) and don't edit types.py. If you write a small benchmark helper/script, keep it inside src/fesolver/solver/ so the other modules aren't touched.
+
+  > Confirm the following:
+  > - keeps the existing solve_static(mesh, material, bcs, *, method="direct") signature working as is while turning on method="cg" (any extra CG options like rtol or maxiter should just be optional with reasonable defaults).
+  > - uses a symmetric preconditioner that works with CG (like diagonal Jacobi or 3x3 block-Jacobi, not non-symmetric ILU) and checks what keyword args our version of SciPy expects for cg (rtol vs tol).
+  > - still computes reactions, runs the equilibrium check, and raises a ValueError if the mesh is singular/under-constrained or if CG fails to converge.
+  > - adds tests in tests/test_solver.py checking that method="cg" matches method="direct" for displacements and reactions (patch test, tension/bending box mesh, non-zero prescribed BCs) and still raises ValueError on unconstrained meshes. keep default pytest fast so it doesn't run a 50k-element solve every time.
+  > - runs a benchmark on a >= 50,000-element box mesh using make_box_mesh (logging assembly time, direct vs CG solve time, total time, DOF count, CG iterations, and residual/equilibrium error) and writes the measured numbers, machine specs, and command to re-run it into docs/BENCHMARKS.md.
+
+  > Run pytest -q -m "not gui" and ruff check src tests when you're done and tell me the benchmark timings and what passed.
+
 - **Files Created / Modified:**
-- **Manual Engineering Verification:**
+  - `src/fesolver/solver/static.py`
+  - `src/fesolver/solver/benchmark.py`
+  - `tests/test_solver.py`
+  - `docs/BENCHMARKS.md`
+- **Manual Verification:**
+  - Checked `static.py` to confirm `method="cg"` keeps the existing `solve_static` signature backward-compatible, uses a symmetric diagonal Jacobi preconditioner with SciPy 1.18.1 `rtol` syntax, and preserves reaction/equilibrium/singularity checks.
+  - Reviewed `docs/BENCHMARKS.md` results from `python -m fesolver.solver.benchmark`: 50,400-tet 3D block solved in `2.37 s` total with CG (`1.95 s` solve, 1,447 iters, ~3.2x faster than Direct's `7.67 s`); 50,700-tet slender cantilever solved in `8.54 s` total with CG vs `5.37 s` Direct. Both well under the 60 s target and matched Direct to `< 5e-9`.
+  - Ran `pytest -q -m "not gui"` (59 passed, 1 xfailed in 2.09 s) and `ruff check src tests` (clean).
 - **Bugs Caught / Follow-up Iterations:**
-- **Commit:**
+  - Single-model adversarial review caught hinge/ball-joint detection under zero RHS, alignment between CG `rtol` and equilibrium tolerances, RHS scaling, fixed-node RBM centering, and the true-residual guard for ill-conditioned float64 solves (`cond(K) * eps`). Folded all fixes in, re-ran the 50k benchmark and test suite, and skipped cross-model review.
 
 ---
 
