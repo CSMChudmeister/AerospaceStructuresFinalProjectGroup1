@@ -6,7 +6,8 @@ Rule: the GUI never does numerics. It builds a `Study`, calls `fesolver.pipeline
 S2: the shell. Open a mesh with a unit dropdown, pick a material, see the mesh in a central
 `QtInteractor`.
 S3: click a face to select it (shift-click adds/removes, click empty space or Esc clears).
-Supports/Loads/Run/Results panels are placeholders for S4-S6.
+S4: Supports and Loads panels (add/edit/delete on the current selection) with glyphs in the view.
+Run/Results panels are placeholders for S5-S6.
 """
 from __future__ import annotations
 
@@ -18,10 +19,13 @@ from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
+    QDialog,
     QFileDialog,
     QFormLayout,
     QGroupBox,
+    QHBoxLayout,
     QLabel,
+    QListWidget,
     QMainWindow,
     QMessageBox,
     QPushButton,
@@ -33,8 +37,10 @@ from pyvistaqt import QtInteractor
 
 from fesolver.core.types import Material, Mesh, Selection, Study
 from fesolver.gui.backend import UNIT_SCALES, Backend, MockBackend, RealBackend
+from fesolver.gui.conditions import Condition, Kind, StudySetup, describe, kind_of
+from fesolver.gui.dialogs import LoadDialog, SupportDialog
 from fesolver.gui.picking import FaceSelection
-from fesolver.viz import highlight_tris, pick_tri, show_mesh
+from fesolver.viz import add_force_arrows, add_support_glyphs, highlight_tris, pick_tri, show_mesh
 
 MESH_FILTER = "Volume meshes (*.msh *.vtk *.vtu *.inp *.med *.xdmf);;All files (*)"
 CLICK_TOLERANCE_PX = 4      # a press/release closer than this is a click, farther is a rotate
@@ -48,6 +54,7 @@ class MainWindow(QMainWindow):
         self.mesh_path: Path | None = None
         self.material: Material | None = None
         self.faces: FaceSelection | None = None
+        self.setup = StudySetup()
         self._press_pos: tuple[int, int] | None = None
 
         self.setWindowTitle("fesolver - linear static FEA")
@@ -113,14 +120,44 @@ class MainWindow(QMainWindow):
         form.addRow(self.clear_button)
         lay.addWidget(sel)
 
-        # placeholders so the workflow order is visible; filled in by S4-S6
-        for title in ("Supports", "Loads", "Run", "Results"):
+        self.supports_box, self.support_list, sb = self._condition_panel(panel, "Supports",
+                                                                         "support")
+        (self.add_support_button, self.edit_support_button, self.delete_support_button) = sb
+        self.loads_box, self.load_list, lb = self._condition_panel(panel, "Loads", "load")
+        (self.add_load_button, self.edit_load_button, self.delete_load_button) = lb
+        lay.addWidget(self.supports_box)
+        lay.addWidget(self.loads_box)
+
+        # placeholders so the workflow order is visible; filled in by S5-S6
+        for title in ("Run", "Results"):
             box = QGroupBox(title, panel)
             QVBoxLayout(box).addWidget(QLabel("Coming soon", box))
             box.setEnabled(False)
             lay.addWidget(box)
         lay.addStretch(1)
         return panel
+
+    def _condition_panel(self, parent: QWidget, title: str, kind: Kind):
+        box = QGroupBox(title, parent)
+        lay = QVBoxLayout(box)
+        lst = QListWidget(box)
+        lst.setMaximumHeight(110)
+        lst.itemDoubleClicked.connect(lambda _item: self.open_condition_dialog(kind, edit=True))
+        lay.addWidget(lst)
+        row = QHBoxLayout()
+        add, edit, delete = (QPushButton(t, box) for t in ("Add...", "Edit...", "Delete"))
+        add.setToolTip(f"Add a {kind} on the selected faces")
+        add.clicked.connect(lambda: self.open_condition_dialog(kind))
+        edit.clicked.connect(lambda: self.open_condition_dialog(kind, edit=True))
+        delete.clicked.connect(lambda: self.delete_condition(kind, lst.currentRow()))
+        for b in (add, edit, delete):
+            row.addWidget(b)
+        lay.addLayout(row)
+        lst.currentRowChanged.connect(lambda r: (edit.setEnabled(r >= 0), delete.setEnabled(r >= 0)))
+        edit.setEnabled(False)
+        delete.setEnabled(False)
+        box.setEnabled(False)               # until a mesh is loaded
+        return box, lst, (add, edit, delete)
 
     def _build_menu(self) -> None:
         file_menu = self.menuBar().addMenu("&File")
@@ -163,6 +200,10 @@ class MainWindow(QMainWindow):
         except Exception as exc:  # loader errors are user-facing messages
             self.report_error(f"Could not load {path.name}:\n{exc}")
             return
+        same_model = (path == self.mesh_path and self.mesh is not None
+                      and len(mesh.surface_tris) == len(self.mesh.surface_tris))
+        if not same_model:                  # tri ids of the old model mean nothing here
+            self.setup.clear()
         self.mesh, self.mesh_path = mesh, path
         n_faces = 0 if mesh.surface_groups is None else len(set(mesh.surface_groups.tolist()))
         self.mesh_info.setText(
@@ -172,6 +213,9 @@ class MainWindow(QMainWindow):
         show_mesh(self.plotter, mesh)
         self.faces = FaceSelection(mesh)
         self._update_selection_view()
+        self.supports_box.setEnabled(True)
+        self.loads_box.setEnabled(True)
+        self._refresh_conditions()
         self.plotter.reset_camera()
         self.statusBar().showMessage(f"Loaded {path} ({self.unit_combo.currentText()})")
 
@@ -219,6 +263,78 @@ class MainWindow(QMainWindow):
             return                              # it was a drag (camera rotate/pan), not a click
         self.click_at(x, y, additive=bool(iren.GetShiftKey()))
 
+    # ------------------------------------------------------------------------- supports/loads
+    def _exec_dialog(self, dialog: QDialog) -> bool:
+        """Run a dialog modally; True if accepted (tests replace this to fill it in)."""
+        return dialog.exec() == QDialog.DialogCode.Accepted
+
+    def _list_widget(self, kind: Kind) -> QListWidget:
+        return self.support_list if kind == "support" else self.load_list
+
+    def _items(self, kind: Kind) -> list:
+        return self.setup.supports if kind == "support" else self.setup.loads
+
+    def open_condition_dialog(self, kind: Kind, edit: bool = False) -> None:
+        """Add a support/load on the current selection, or edit the highlighted row."""
+        if self.mesh is None:
+            return
+        row = self._list_widget(kind).currentRow() if edit else -1
+        if edit and row < 0:
+            return
+        old = self._items(kind)[row] if edit else None
+        if kind == "support":
+            dialog = SupportDialog(self, self.setup.next_name("Fixed"), old)
+        else:
+            dialog = LoadDialog(self, self.setup.next_name, old)
+        if not self._exec_dialog(dialog):
+            return
+        keep_old = old is not None and not dialog.reselect_check.isChecked()
+        selection = old.selection if keep_old and hasattr(old, "selection") else self.selection()
+        try:
+            cond = dialog.condition(selection)
+        except ValueError as exc:
+            self.report_error(str(exc))
+            return
+        if old is None:
+            self.add_condition(cond)
+        else:
+            self.replace_condition(kind, row, cond)
+
+    def add_condition(self, cond: Condition) -> bool:
+        try:
+            self.setup.add(cond)
+        except ValueError as exc:
+            self.report_error(str(exc))
+            return False
+        self._refresh_conditions(kind_of(cond), len(self._items(kind_of(cond))) - 1)
+        return True
+
+    def replace_condition(self, kind: Kind, row: int, cond: Condition) -> bool:
+        try:
+            self.setup.replace(kind, row, cond)
+        except ValueError as exc:
+            self.report_error(str(exc))
+            return False
+        self._refresh_conditions(kind, row)
+        return True
+
+    def delete_condition(self, kind: Kind, row: int) -> None:
+        if 0 <= row < len(self._items(kind)):
+            self.setup.remove(kind, row)
+            self._refresh_conditions(kind, min(row, len(self._items(kind)) - 1))
+
+    def _refresh_conditions(self, kind: Kind | None = None, row: int = -1) -> None:
+        """Rebuild both lists from `self.setup` and redraw the glyphs."""
+        for k in ("support", "load"):
+            lst = self._list_widget(k)
+            lst.clear()
+            lst.addItems([describe(c) for c in self._items(k)])
+            lst.setCurrentRow(row if k == kind else -1)
+        if self.mesh is not None:
+            add_support_glyphs(self.plotter, self.mesh, self.setup.supports)
+            add_force_arrows(self.plotter, self.mesh, self.setup.loads)
+            self.plotter.render()
+
     def _on_unit_changed(self, _unit: str) -> None:
         if self.mesh_path is not None:          # re-read so the geometry is in the new unit
             self._load(self.mesh_path)
@@ -243,11 +359,11 @@ class MainWindow(QMainWindow):
         self.material_info.setText("\n".join(lines))
 
     def build_study(self) -> Study | None:
-        """The GUI's output: a `Study` (supports/loads arrive in S4). None if incomplete."""
+        """The GUI's output: a `Study` with the panels' supports and loads. None if incomplete."""
         if self.mesh is None or self.material is None:
             self.report_error("Load a mesh and choose a material first.")
             return None
-        return Study(self.mesh, self.material)
+        return Study(self.mesh, self.material, self.setup.supports, self.setup.loads)
 
     def closeEvent(self, event) -> None:  # noqa: N802 (Qt override)
         self.plotter.close()

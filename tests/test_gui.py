@@ -145,3 +145,185 @@ def test_click_in_viewport_picks_surface(window):
 
 def test_selection_before_mesh_is_empty(window):
     assert window.selection().tri_ids.size == 0
+
+
+# ----------------------------------------------------------------------------- supports/loads (S4)
+from fesolver.core.types import (  # noqa: E402
+    FixedSupport,
+    ForceLoad,
+    GravityLoad,
+    PressureLoad,
+)
+
+
+def _pick_face(window, face):
+    window.pick_tri(int(_face_tris(window.mesh, face)[0]))
+
+
+def _accept_with(fill):
+    """A stand-in for QDialog.exec: fill in the dialog's widgets, then 'press OK'."""
+    def run(dialog):
+        fill(dialog)
+        return True
+    return run
+
+
+def test_panels_enabled_after_mesh(window):
+    assert not window.supports_box.isEnabled() and not window.loads_box.isEnabled()
+    window.open_mesh("box.msh")
+    assert window.supports_box.isEnabled() and window.loads_box.isEnabled()
+
+
+def test_add_fixed_support_from_dialog(window):
+    window.open_mesh("box.msh")
+    _pick_face(window, 0)
+    window._exec_dialog = _accept_with(lambda d: None)      # defaults: fully fixed
+    window.add_support_button.click()
+    assert window.errors == []
+    [sup] = window.setup.supports
+    assert isinstance(sup, FixedSupport) and sup.fixed == (True, True, True)
+    np.testing.assert_array_equal(sup.selection.tri_ids, _face_tris(window.mesh, 0))
+    assert window.support_list.count() == 1
+    assert window.support_list.item(0).text().startswith("Fixed 1: fixed")
+    assert "glyphs-supports" in window.plotter.renderer.actors
+
+
+def test_add_roller_with_prescribed_value(window):
+    window.open_mesh("box.msh")
+    _pick_face(window, 1)
+
+    def fill(d):
+        d.fixed_checks[0].setChecked(False)
+        d.fixed_checks[1].setChecked(False)
+        d.value_edits[2].setText("1e-3")
+    window._exec_dialog = _accept_with(fill)
+    window.add_support_button.click()
+    sup = window.setup.supports[0]
+    assert sup.fixed == (False, False, True) and sup.values == (0.0, 0.0, 1e-3)
+
+
+def test_add_support_without_selection_reports_error(window):
+    window.open_mesh("box.msh")
+    window._exec_dialog = _accept_with(lambda d: None)
+    window.add_support_button.click()
+    assert window.setup.supports == []
+    assert window.errors and "elect" in window.errors[0]
+
+
+def test_cancelled_dialog_adds_nothing(window):
+    window.open_mesh("box.msh")
+    _pick_face(window, 0)
+    window._exec_dialog = lambda d: False
+    window.add_support_button.click()
+    window.add_load_button.click()
+    assert window.setup.supports == [] and window.setup.loads == [] and window.errors == []
+
+
+def test_add_force_pressure_gravity(window):
+    window.open_mesh("box.msh")
+    _pick_face(window, 5)
+
+    def force(d):
+        d.type_combo.setCurrentText("Force")
+        d.force_edits[2].setText("-1000")
+    window._exec_dialog = _accept_with(force)
+    window.add_load_button.click()
+
+    def pressure(d):
+        d.type_combo.setCurrentText("Pressure")
+        d.pressure_edit.setText("2e5")
+    window._exec_dialog = _accept_with(pressure)
+    window.add_load_button.click()
+
+    window._exec_dialog = _accept_with(lambda d: d.type_combo.setCurrentText("Gravity"))
+    window.add_load_button.click()
+
+    assert window.errors == []
+    f, p, g = window.setup.loads
+    assert isinstance(f, ForceLoad) and f.force == (0.0, 0.0, -1000.0) and f.name == "Force 1"
+    assert isinstance(p, PressureLoad) and p.pressure == 2e5 and p.name == "Pressure 1"
+    assert isinstance(g, GravityLoad) and g.acceleration == (0.0, 0.0, -9.81)
+    assert window.load_list.count() == 3
+    for name in ("glyphs-force", "glyphs-pressure", "glyphs-gravity"):
+        assert name in window.plotter.renderer.actors
+
+
+def test_bad_number_reports_error(window):
+    window.open_mesh("box.msh")
+    _pick_face(window, 5)
+
+    def fill(d):
+        d.type_combo.setCurrentText("Force")
+        d.force_edits[0].setText("lots")
+    window._exec_dialog = _accept_with(fill)
+    window.add_load_button.click()
+    assert window.setup.loads == []
+    assert window.errors and "lots" in window.errors[0]
+
+
+def test_edit_keeps_selection_unless_asked(window):
+    window.open_mesh("box.msh")
+    _pick_face(window, 5)
+    window.add_condition(ForceLoad("F", window.selection(), (1.0, 0.0, 0.0)))
+    _pick_face(window, 0)                         # a different face is now selected
+    window.load_list.setCurrentRow(0)
+
+    def fill(d):
+        assert d.type_combo.currentText() == "Force" and d.force_edits[0].text() == "1"
+        d.force_edits[0].setText("2")
+    window._exec_dialog = _accept_with(fill)
+    window.edit_load_button.click()
+    load = window.setup.loads[0]
+    assert load.force == (2.0, 0.0, 0.0)
+    np.testing.assert_array_equal(load.selection.tri_ids, _face_tris(window.mesh, 5))
+
+    def reselect(d):
+        d.reselect_check.setChecked(True)
+    window._exec_dialog = _accept_with(reselect)
+    window.edit_load_button.click()
+    np.testing.assert_array_equal(window.setup.loads[0].selection.tri_ids,
+                                  _face_tris(window.mesh, 0))
+
+
+def test_delete_condition(window):
+    window.open_mesh("box.msh")
+    _pick_face(window, 0)
+    window.add_condition(FixedSupport("S", window.selection()))
+    window.add_condition(GravityLoad())
+    window.support_list.setCurrentRow(0)
+    window.delete_support_button.click()
+    window.load_list.setCurrentRow(0)
+    window.delete_load_button.click()
+    assert window.setup.supports == [] and window.setup.loads == []
+    assert window.support_list.count() == 0 and window.load_list.count() == 0
+    assert "glyphs-supports" not in window.plotter.renderer.actors
+
+
+def test_edit_and_delete_need_a_row(window):
+    window.open_mesh("box.msh")
+    assert not window.edit_support_button.isEnabled()
+    assert not window.delete_load_button.isEnabled()
+    window.add_condition(GravityLoad())
+    window.load_list.setCurrentRow(0)
+    assert window.edit_load_button.isEnabled() and window.delete_load_button.isEnabled()
+
+
+def test_build_study_includes_conditions(window):
+    window.open_mesh("box.msh")
+    _pick_face(window, 0)
+    sup = FixedSupport("S", window.selection())
+    window.add_condition(sup)
+    window.add_condition(GravityLoad())
+    study = window.build_study()
+    assert study.supports == [sup] and study.loads == [GravityLoad()]
+
+
+def test_unit_change_keeps_conditions_new_file_clears(window):
+    window.open_mesh("box.msh")
+    _pick_face(window, 0)
+    window.add_condition(FixedSupport("S", window.selection()))
+    window.unit_combo.setCurrentText("m")
+    assert len(window.setup.supports) == 1
+    assert "glyphs-supports" in window.plotter.renderer.actors   # redrawn after reload
+    window.open_mesh("other.msh")
+    assert window.setup.supports == [] and window.support_list.count() == 0
