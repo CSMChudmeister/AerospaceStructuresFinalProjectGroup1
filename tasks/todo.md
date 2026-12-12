@@ -38,7 +38,7 @@ Size: XS/S/M. Every task: test first, PR, 1 approval, CI green (docs/GIT_WORKFLO
 - [x] **S3 (M)** Face picking via `surface_groups` (highlight, multi-select) -> `Selection`.
 - [x] **S4 (M)** Supports/loads panels (add/edit/delete) + glyphs (support symbols, force arrows).
 - [x] **S5 (S)** Run button in `QThread`, busy state, error dialog (singular matrix etc.).
-- [ ] **S6 (M)** Results panel: field dropdown, deform slider, legend range, probe.
+- [x] **S6 (M)** Results panel: field dropdown, deform slider, legend range, probe.
 - [ ] **S7 (S)** Offscreen GUI smoke test; README screenshots. *Stretch:* PyInstaller exe.
 
 ## Manual acceptance script for the GUI (S-checklist)
