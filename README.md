@@ -14,7 +14,7 @@ Team: Kaden (mesh-io, materials, integration), Xander (solver), Brian (condition
 ## Running the GUI
     pip install -e .[gui]
     fesolver            # the real modules
-    fesolver --mock     # fixture box mesh and fake results, while solver modules are unfinished
+    fesolver --mock     # fixture box mesh and fake results, for GUI development
 
 Open a mesh (pick its file units), choose a material, click a face and add a support, click
 another face and add a load, then Run. Shift-click adds faces to the selection.
@@ -22,8 +22,8 @@ another face and add a load, then Run. Shift-click adds faces to the selection.
 ![Setup: fixed support (green cones) and a 1 kN force (arrows) on the selected face](docs/img/setup.png)
 ![Results: von Mises contour on the deformed shape, with the probe on the most stressed node](docs/img/results.png)
 
-The screenshots come from the mock backend, so the numbers in them are fake. Refresh them with
-`python -m fesolver.gui.screenshots docs/img` (add `--real` once the solver modules are done).
+The screenshots are a real run on `examples/data/bracket.msh`. Refresh them with
+`python -m fesolver.gui.screenshots docs/img --real`.
 
 ## Read in this order
 1. `spec/SPEC.md` and `spec/capability-map.md` — what/who/how modules connect
