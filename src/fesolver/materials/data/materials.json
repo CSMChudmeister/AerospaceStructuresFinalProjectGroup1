@@ -1,5 +1,5 @@
 {
-  "_note": "Isotropic linear-elastic room-temperature values. These are TYPICAL datasheet numbers, NOT design allowables (A/B-basis). Only the 4130 row has been checked against a datasheet so far; spot-check the rest against MatWeb / MMPDS before the report. Units: E in GPa, strengths in MPa.",
+  "_note": "Isotropic linear-elastic room-temperature values. Units: E in GPa, strengths in MPa. The source of each row says what its strengths are: rows citing MIL-HDBK-5J are design MINIMUMS (A- or S-basis, the lower of the L and LT directions, for the product and thickness named; use other values for other products); all other rows are TYPICAL datasheet numbers or specification minimums, NOT design allowables. MIL-HDBK-5J (31 Jan 2003) is public domain, and was superseded by MMPDS.",
   "materials": [
     {
       "name": "Aluminum 2024-T3",
@@ -42,6 +42,86 @@
       "source": "Typical room-temp datasheet value, T6 temper; not a design allowable"
     },
     {
+      "name": "Aluminum 2014-T6 (sheet)",
+      "category": "Aluminum",
+      "E_GPa": 72.4,
+      "nu": 0.33,
+      "rho_kg_m3": 2800,
+      "yield_MPa": 400,
+      "uts_MPa": 455,
+      "source": "MIL-HDBK-5J Table 3.2.1.0(b1), sheet 0.040-0.249 in; A-basis design minimum"
+    },
+    {
+      "name": "Aluminum 2219-T87 (plate)",
+      "category": "Aluminum",
+      "E_GPa": 72.4,
+      "nu": 0.33,
+      "rho_kg_m3": 2850,
+      "yield_MPa": 345,
+      "uts_MPa": 434,
+      "source": "MIL-HDBK-5J Table 3.2.8.0(b3), plate 0.250-1.000 in; A-basis design minimum"
+    },
+    {
+      "name": "Aluminum 5083-H321",
+      "category": "Aluminum",
+      "E_GPa": 70.3,
+      "nu": 0.33,
+      "rho_kg_m3": 2660,
+      "yield_MPa": 193,
+      "uts_MPa": 303,
+      "source": "MIL-HDBK-5J Table 3.5.2.0(b), sheet and plate 0.188-1.500 in; A-basis design minimum"
+    },
+    {
+      "name": "Aluminum 6013-T6 (sheet)",
+      "category": "Aluminum",
+      "E_GPa": 68.3,
+      "nu": 0.33,
+      "rho_kg_m3": 2710,
+      "yield_MPa": 317,
+      "uts_MPa": 359,
+      "source": "MIL-HDBK-5J Table 3.6.1.0(b), sheet 0.063-0.125 in; S-basis design minimum"
+    },
+    {
+      "name": "Aluminum 7050-T7451 (plate)",
+      "category": "Aluminum",
+      "E_GPa": 71.0,
+      "nu": 0.33,
+      "rho_kg_m3": 2820,
+      "yield_MPa": 441,
+      "uts_MPa": 510,
+      "source": "MIL-HDBK-5J Table 3.7.4.0(b1), plate 0.250-1.500 in; A-basis design minimum"
+    },
+    {
+      "name": "Aluminum 7075-T7351 (plate)",
+      "category": "Aluminum",
+      "E_GPa": 71.0,
+      "nu": 0.33,
+      "rho_kg_m3": 2800,
+      "yield_MPa": 393,
+      "uts_MPa": 469,
+      "source": "MIL-HDBK-5J Table 3.7.6.0(b3), plate 0.500-1.000 in; A-basis design minimum"
+    },
+    {
+      "name": "Aluminum 7475-T7351 (plate)",
+      "category": "Aluminum",
+      "E_GPa": 71.0,
+      "nu": 0.33,
+      "rho_kg_m3": 2800,
+      "yield_MPa": 407,
+      "uts_MPa": 483,
+      "source": "MIL-HDBK-5J Table 3.7.10.0(c), plate 0.250-1.500 in; A-basis design minimum"
+    },
+    {
+      "name": "Aluminum A356.0-T6 (casting)",
+      "category": "Aluminum",
+      "E_GPa": 71.7,
+      "nu": 0.33,
+      "rho_kg_m3": 2680,
+      "yield_MPa": 193,
+      "uts_MPa": 262,
+      "source": "MIL-HDBK-5J Table 3.9.5.0(b), casting, strength class 1; S-basis design minimum"
+    },
+    {
       "name": "Titanium Ti-6Al-4V (annealed)",
       "category": "Titanium",
       "E_GPa": 113.8,
@@ -60,6 +140,46 @@
       "yield_MPa": 275,
       "uts_MPa": 345,
       "source": "ASTM B265 Grade 2 minimum yield/UTS; modulus typical"
+    },
+    {
+      "name": "Titanium Ti-8Al-1Mo-1V (annealed)",
+      "category": "Titanium",
+      "E_GPa": 120.7,
+      "nu": 0.32,
+      "rho_kg_m3": 4370,
+      "yield_MPa": 931,
+      "uts_MPa": 1000,
+      "source": "MIL-HDBK-5J Table 5.3.2.0(b1), single annealed sheet up to 0.1875 in; S-basis design minimum"
+    },
+    {
+      "name": "Titanium Ti-6Al-2Sn-4Zr-2Mo (annealed)",
+      "category": "Titanium",
+      "E_GPa": 113.8,
+      "nu": 0.32,
+      "rho_kg_m3": 4540,
+      "yield_MPa": 862,
+      "uts_MPa": 931,
+      "source": "MIL-HDBK-5J Table 5.3.3.0(b), duplex annealed sheet up to 0.187 in; S-basis design minimum"
+    },
+    {
+      "name": "Titanium Ti-6Al-4V (solution treated and aged)",
+      "category": "Titanium",
+      "E_GPa": 116.5,
+      "nu": 0.31,
+      "rho_kg_m3": 4430,
+      "yield_MPa": 1034,
+      "uts_MPa": 1103,
+      "source": "MIL-HDBK-5J Table 5.4.1.0(d), rectangular bar up to 0.500 in; S-basis design minimum"
+    },
+    {
+      "name": "Titanium Ti-6Al-6V-2Sn (annealed)",
+      "category": "Titanium",
+      "E_GPa": 110.3,
+      "nu": 0.31,
+      "rho_kg_m3": 4540,
+      "yield_MPa": 965,
+      "uts_MPa": 1034,
+      "source": "MIL-HDBK-5J Table 5.4.2.0(b), annealed plate 0.1875-2.000 in; S-basis design minimum"
     },
     {
       "name": "Steel ASTM A36",
@@ -102,6 +222,66 @@
       "source": "Typical datasheet value, annealed"
     },
     {
+      "name": "Steel AISI 1025",
+      "category": "Steel",
+      "E_GPa": 199.9,
+      "nu": 0.32,
+      "rho_kg_m3": 7860,
+      "yield_MPa": 248,
+      "uts_MPa": 379,
+      "source": "MIL-HDBK-5J Table 2.2.1.0(b), annealed sheet, strip and plate; S-basis design minimum"
+    },
+    {
+      "name": "Steel AISI 4340 (Q&T, 260 ksi)",
+      "category": "Steel",
+      "E_GPa": 199.9,
+      "nu": 0.32,
+      "rho_kg_m3": 7830,
+      "yield_MPa": 1496,
+      "uts_MPa": 1793,
+      "source": "MIL-HDBK-5J Table 2.3.1.0(f1), AMS 6414, quenched and tempered; S-basis design minimum"
+    },
+    {
+      "name": "Steel D6AC (Q&T, 220 ksi)",
+      "category": "Steel",
+      "E_GPa": 199.9,
+      "nu": 0.32,
+      "rho_kg_m3": 7830,
+      "yield_MPa": 1310,
+      "uts_MPa": 1517,
+      "source": "MIL-HDBK-5J Table 2.3.1.0(f1), AMS 6431, quenched and tempered; S-basis design minimum"
+    },
+    {
+      "name": "Steel 300M (Q&T, 280 ksi)",
+      "category": "Steel",
+      "E_GPa": 199.9,
+      "nu": 0.32,
+      "rho_kg_m3": 7830,
+      "yield_MPa": 1586,
+      "uts_MPa": 1931,
+      "source": "MIL-HDBK-5J Table 2.3.1.0(f1), 0.42C, AMS 6257/6419, quenched and tempered; S-basis design minimum"
+    },
+    {
+      "name": "Steel Maraging 250 (aged)",
+      "category": "Steel",
+      "E_GPa": 182.7,
+      "nu": 0.31,
+      "rho_kg_m3": 7920,
+      "yield_MPa": 1724,
+      "uts_MPa": 1758,
+      "source": "MIL-HDBK-5J Table 2.5.1.0(b), bar under 4.000 in, maraged at 900 F; S-basis design minimum"
+    },
+    {
+      "name": "Steel AerMet 100 (aged)",
+      "category": "Steel",
+      "E_GPa": 193.1,
+      "nu": 0.305,
+      "rho_kg_m3": 7890,
+      "yield_MPa": 1620,
+      "uts_MPa": 1896,
+      "source": "MIL-HDBK-5J Table 2.5.3.0(b), AMS 6532 bar and forging, solution treated and aged; A-basis design minimum"
+    },
+    {
       "name": "Stainless Steel 304",
       "category": "Stainless Steel",
       "E_GPa": 193,
@@ -122,6 +302,46 @@
       "source": "Typical datasheet value, annealed"
     },
     {
+      "name": "Stainless Steel PH13-8Mo (H1000)",
+      "category": "Stainless Steel",
+      "E_GPa": 195.1,
+      "nu": 0.28,
+      "rho_kg_m3": 7720,
+      "yield_MPa": 1310,
+      "uts_MPa": 1386,
+      "source": "MIL-HDBK-5J Table 2.6.6.0(b), bar under 8.0 in (Fty is S-basis); A-basis design minimum"
+    },
+    {
+      "name": "Stainless Steel 15-5PH (H1025)",
+      "category": "Stainless Steel",
+      "E_GPa": 196.5,
+      "nu": 0.27,
+      "rho_kg_m3": 7830,
+      "yield_MPa": 1000,
+      "uts_MPa": 1069,
+      "source": "MIL-HDBK-5J Table 2.6.7.0(b), bar up to 12 in; S-basis design minimum"
+    },
+    {
+      "name": "Stainless Steel 17-4PH (H900)",
+      "category": "Stainless Steel",
+      "E_GPa": 196.5,
+      "nu": 0.27,
+      "rho_kg_m3": 7810,
+      "yield_MPa": 1172,
+      "uts_MPa": 1310,
+      "source": "MIL-HDBK-5J Table 2.6.9.0(e), bar under 8.000 in; A-basis design minimum"
+    },
+    {
+      "name": "Stainless Steel A-286 (aged)",
+      "category": "Stainless Steel",
+      "E_GPa": 200.6,
+      "nu": 0.31,
+      "rho_kg_m3": 7940,
+      "yield_MPa": 655,
+      "uts_MPa": 965,
+      "source": "MIL-HDBK-5J Table 6.2.1.0(b), AMS 5525 sheet, strip and plate, solution treated and aged; S-basis design minimum"
+    },
+    {
       "name": "Inconel 718 (aged)",
       "category": "Nickel Alloy",
       "E_GPa": 200,
@@ -130,6 +350,56 @@
       "yield_MPa": 1034,
       "uts_MPa": 1241,
       "source": "Typical datasheet value, solution treated and aged"
+    },
+    {
+      "name": "Inconel 600 (annealed)",
+      "category": "Nickel Alloy",
+      "E_GPa": 206.8,
+      "nu": 0.29,
+      "rho_kg_m3": 8410,
+      "yield_MPa": 241,
+      "uts_MPa": 552,
+      "source": "MIL-HDBK-5J Table 6.3.2.0(b), annealed sheet, strip and plate; S-basis design minimum"
+    },
+    {
+      "name": "Inconel 625 (annealed)",
+      "category": "Nickel Alloy",
+      "E_GPa": 205.5,
+      "nu": 0.28,
+      "rho_kg_m3": 8440,
+      "yield_MPa": 386,
+      "uts_MPa": 820,
+      "source": "MIL-HDBK-5J Table 6.3.3.0(b), annealed sheet up to 0.062 in; A-basis design minimum"
+    },
+    {
+      "name": "Inconel X-750 (aged)",
+      "category": "Nickel Alloy",
+      "E_GPa": 211.0,
+      "nu": 0.3,
+      "rho_kg_m3": 8250,
+      "yield_MPa": 724,
+      "uts_MPa": 1138,
+      "source": "MIL-HDBK-5J Table 6.3.6.0(b), AMS 5667 bar and forging under 4.000 in; S-basis design minimum"
+    },
+    {
+      "name": "Hastelloy X (annealed)",
+      "category": "Nickel Alloy",
+      "E_GPa": 205.5,
+      "nu": 0.32,
+      "rho_kg_m3": 8220,
+      "yield_MPa": 303,
+      "uts_MPa": 703,
+      "source": "MIL-HDBK-5J Table 6.3.1.0(b), annealed sheet 0.020-0.100 in; A-basis design minimum"
+    },
+    {
+      "name": "Rene 41 (aged)",
+      "category": "Nickel Alloy",
+      "E_GPa": 217.9,
+      "nu": 0.31,
+      "rho_kg_m3": 8250,
+      "yield_MPa": 848,
+      "uts_MPa": 1172,
+      "source": "MIL-HDBK-5J Table 6.3.7.0(b), sheet 0.021-0.187 in, aged at 1400 F (Ftu is S-basis); A-basis design minimum"
     },
     {
       "name": "Magnesium AZ31B-H24",
@@ -142,6 +412,26 @@
       "source": "Typical datasheet value, H24 sheet"
     },
     {
+      "name": "Magnesium ZK60A-T5 (extrusion)",
+      "category": "Magnesium",
+      "E_GPa": 44.8,
+      "nu": 0.35,
+      "rho_kg_m3": 1820,
+      "yield_MPa": 248,
+      "uts_MPa": 310,
+      "source": "MIL-HDBK-5J Table 4.2.3.0(c), extruded bar under 2.000 in^2; S-basis design minimum"
+    },
+    {
+      "name": "Magnesium AZ91E-T6 (casting)",
+      "category": "Magnesium",
+      "E_GPa": 44.8,
+      "nu": 0.35,
+      "rho_kg_m3": 1800,
+      "yield_MPa": 83,
+      "uts_MPa": 117,
+      "source": "MIL-HDBK-5J Table 4.3.2.0(c), sand casting, any area; S-basis design minimum"
+    },
+    {
       "name": "Copper C11000 (annealed)",
       "category": "Copper",
       "E_GPa": 117,
@@ -150,6 +440,46 @@
       "yield_MPa": 69,
       "uts_MPa": 220,
       "source": "Typical datasheet value, annealed"
+    },
+    {
+      "name": "Copper Beryllium C17200 (TF00)",
+      "category": "Copper",
+      "E_GPa": 127.6,
+      "nu": 0.27,
+      "rho_kg_m3": 8250,
+      "yield_MPa": 965,
+      "uts_MPa": 1138,
+      "source": "MIL-HDBK-5J Table 7.3.2.0(d), rod and bar up to 1.500 in; S-basis design minimum"
+    },
+    {
+      "name": "Brass C36000 free-cutting (H02)",
+      "category": "Copper",
+      "E_GPa": 96.5,
+      "nu": 0.32,
+      "rho_kg_m3": 8500,
+      "yield_MPa": 310,
+      "uts_MPa": 400,
+      "source": "Copper Development Association (alloys.copper.org/alloy/C36000): half-hard rod, 1 in, typical; nu = E/(2G) - 1 from the listed moduli"
+    },
+    {
+      "name": "Brass C26000 cartridge (H01)",
+      "category": "Copper",
+      "E_GPa": 110.3,
+      "nu": 0.33,
+      "rho_kg_m3": 8530,
+      "yield_MPa": 276,
+      "uts_MPa": 372,
+      "source": "Copper Development Association (alloys.copper.org/alloy/C26000): quarter-hard flat product, 0.04 in, typical; nu = E/(2G) - 1 from the listed moduli"
+    },
+    {
+      "name": "Plastic PEI (Ultem 1000)",
+      "category": "Plastic",
+      "E_GPa": 3.58,
+      "nu": 0.36,
+      "rho_kg_m3": 1270,
+      "yield_MPa": 110,
+      "uts_MPa": 110,
+      "source": "SABIC ULTEM Resin 1000 datasheet (Americas, rev. 2020-01-08), typical; yield is the peak tensile stress, so it is used for both strengths"
     }
   ]
 }
