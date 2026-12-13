@@ -24,16 +24,16 @@ Size: XS/S/M. Every task: test first, PR, 1 approval, CI green (docs/GIT_WORKFLO
 - [ ] *Stretch* **X7** tet10 element (needs contract change issue first).
 
 ## Brian — conditions, post
-- [ ] **B1 (S)** Selection helpers (plane, box, group).
-- [ ] **B2 (S)** Supports -> fixed DOFs/values incl. rollers and prescribed displacement.
-- [ ] **B3 (M)** Consistent nodal loads: force (area-weighted), pressure (normal, sign convention documented).
-- [ ] **B4 (S)** Gravity body force.
-- [ ] **B5 (M)** Element strain/stress recovery + von Mises. AC: uniaxial, pure shear, hydrostatic checks.
-- [ ] **B6 (M)** Nodal averaging, principal stresses, safety factor field.
-- [ ] **B7 (S)** Verification report: axial bar, cantilever, plate-with-hole (Kt ~ 3 for large plate) in `docs/VERIFICATION.md`.
+- [x] **B1 (S)** Selection helpers (plane, box, group).
+- [x] **B2 (S)** Supports -> fixed DOFs/values incl. rollers and prescribed displacement.
+- [x] **B3 (M)** Consistent nodal loads: force (area-weighted), pressure (normal, sign convention documented).
+- [x] **B4 (S)** Gravity body force.
+- [x] **B5 (M)** Element strain/stress recovery + von Mises. AC: uniaxial, pure shear, hydrostatic checks.
+- [x] **B6 (M)** Nodal averaging, principal stresses, safety factor field.
+- [x] **B7 (S)** Verification report: axial bar, cantilever, plate-with-hole (Kt ~ 3 for large plate) in `docs/VERIFICATION.md`.
 
 ## Shanko — viz, gui
-- [ ] **S1 (M)** `build_grid`, `show_results` contour + colorbar + warp, using fake results.
+- [x] **S1 (M)** `build_grid`, `show_results` contour + colorbar + warp, using fake results.
 - [x] **S2 (M)** GUI shell: open mesh, unit dropdown, material combo, central `QtInteractor`, mock-backed.
 - [x] **S3 (M)** Face picking via `surface_groups` (highlight, multi-select) -> `Selection`.
 - [x] **S4 (M)** Supports/loads panels (add/edit/delete) + glyphs (support symbols, force arrows).

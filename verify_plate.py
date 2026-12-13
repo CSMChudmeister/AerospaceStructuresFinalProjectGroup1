@@ -1,7 +1,17 @@
+"""Plate with a circular hole in tension: stress concentration factor (docs/VERIFICATION.md).
+
+Run:  python verify_plate.py [size]     size = element size at the hole in m, default 0.003
+Needs gmsh:  pip install -e .[meshing]
+"""
+import sys
+
 import gmsh
 import numpy as np
 
-from fesolver.core.types import Mesh
+from fesolver.conditions import select_tris_on_plane
+from fesolver.core.types import FixedSupport, ForceLoad, Mesh, Study
+from fesolver.materials import get_material
+from fesolver.pipeline import run_study
 
 # Plate dimensions (m)
 L = 1.4
@@ -9,7 +19,11 @@ W = 1.0
 t = 0.01
 r = 0.05
 
+# Element size at the hole (m)
+hole_size = float(sys.argv[1]) if len(sys.argv) > 1 else 0.003
+
 gmsh.initialize()
+gmsh.option.setNumber("General.Terminal", 0)
 
 try:
     gmsh.model.add("plate_with_hole")
@@ -33,14 +47,14 @@ try:
 
     # Mesh settings
     gmsh.option.setNumber("Mesh.ElementOrder", 1)
-    gmsh.option.setNumber("Mesh.MeshSizeMin", 0.003)
+    gmsh.option.setNumber("Mesh.MeshSizeMin", hole_size)
     gmsh.option.setNumber("Mesh.MeshSizeMax", 0.04)
 
     # Refine the mesh near the hole
     for dim, tag in gmsh.model.getEntities(0):
         x, y, z = gmsh.model.getValue(dim, tag, [])
         if np.hypot(x, y) <= r * 1.01:
-            gmsh.model.mesh.setSize([(dim, tag)], 0.003)
+            gmsh.model.mesh.setSize([(dim, tag)], hole_size)
 
     gmsh.model.mesh.generate(3)
     gmsh.model.mesh.optimize("Netgen")
@@ -71,10 +85,6 @@ try:
 
 finally:
     gmsh.finalize()
-from fesolver.conditions import select_tris_on_plane
-from fesolver.core.types import FixedSupport, ForceLoad, Study
-from fesolver.materials import get_material
-from fesolver.pipeline import run_study
 
 # Material
 steel = get_material("Steel AISI 1020 (as rolled)")
@@ -116,19 +126,25 @@ res = run_study(study)
 radius = np.hypot(mesh.nodes[:, 0], mesh.nodes[:, 1])
 hole_nodes = np.isclose(radius, r, atol=1e-5)
 
-# Stress concentration using axial normal stress
-max_stress = res.stress_nodal[hole_nodes, 0].max()
-Kt = max_stress / nominal_stress
+# Stress concentration using axial normal stress: the highest node on the hole, and the mean over
+# the crown (|x| < r/10 at the top and bottom of the hole), which is less sensitive to the mesh
+sigma_x = res.stress_nodal[:, 0]
+peak = np.flatnonzero(hole_nodes)[sigma_x[hole_nodes].argmax()]
+crown = hole_nodes & (np.abs(mesh.nodes[:, 0]) < 0.1 * r)
+Kt_peak = sigma_x[peak] / nominal_stress
+Kt_crown = sigma_x[crown].mean() / nominal_stress
 
-# Compare against theoretical value
-expected_Kt = 3.0
-error = abs(Kt - expected_Kt) / expected_Kt * 100
+# Theory, on the gross section (nominal stress = P / (W t)). An infinite plate gives 3; for a
+# finite width Heywood's formula is Kt_net = 2 + (1 - d/W)^3 and Kt_gross = Kt_net / (1 - d/W)
+ratio = 2 * r / W
+expected_Kt = (2 + (1 - ratio)**3) / (1 - ratio)
 
 print("\nPLATE WITH HOLE VERIFICATION")
+print("Element size at hole (m):", hole_size)
 print("Applied force (N):", P)
+print("Reaction force (N):", res.reactions[:, 0].sum())
 print("Nominal stress (Pa):", nominal_stress)
-print("Hole nodes:", np.count_nonzero(hole_nodes))
-print("Maximum axial stress near hole (Pa):", max_stress)
-print("Theoretical Kt:", expected_Kt)
-print("FEA Kt:", Kt)
-print("Error (%):", error)
+print("Peak node position (m):", mesh.nodes[peak].round(4))
+print(f"Theoretical Kt (d/W = {ratio:g}): {expected_Kt:.3f}   (infinite plate: 3)")
+print(f"FEA Kt, peak node:  {Kt_peak:.3f}  error {100 * (Kt_peak / expected_Kt - 1):+.1f} %")
+print(f"FEA Kt, crown mean: {Kt_crown:.3f}  error {100 * (Kt_crown / expected_Kt - 1):+.1f} %")
