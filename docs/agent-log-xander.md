@@ -1,0 +1,111 @@
+# Agent Usage Log — Xander (Solver Module)
+
+- **Tool:** Google Antigravity (VS Code)
+- **Workspace Skills:** `.agents/skills/` (Addy Osmani agent-skills, role: Xander)
+
+---
+
+## Task X1 — Vectorized tet4 Element Stiffness (`Ke`, `B`, `V`)
+- **Date:** 2026-12-12
+- **Branch:** `feat/solver-element-stiffness`
+- **Skills Invoked:** `spec-driven-development`, `test-driven-development`, `incremental-implementation`, `doubt-driven-development`
+- **Exact Prompt:**
+  > I'm starting on task X1 from tasks/todo.md. Can you read spec/SPEC-solver.md, src/fesolver/core/types.py, and whatever is currently in src/fesolver/solver/ and tests/test_solver.py first? Make sure you use the workspace skills for spec/TDD and double-checking the numerics.
+
+  > Only build X1 right now (vectorized tet4 volumes, B matrices, and Ke matrices). Do not jump ahead to X2-X6 and don't edit types.py.
+
+  > For the math, use the 5 ingredients (static, no thermal):
+  > - Kinematics: standard normal strains and engineering shear strains (gamma_xy = du_x/dy + du_y/dx, plus gamma_yz and gamma_zx).
+  > - Compatibility: linear tet4 shape functions (constant strain inside each element).
+  > - Constitutive law: sigma = D @ eps using material.D from types.py. Watch the Voigt order in types.py — it's [xx, yy, zz, xy, yz, zx], so make sure rows 4-6 of B match that order.
+  > - Equilibrium: Ke = V * B^T D B, vectorized across all elements using np.einsum instead of a Python loop.
+
+  > Stick to the types.py conventions (SI units, 0-based interleaved DOFs) and raise a ValueError if any element has volume <= 0.
+
+  > Add tests in tests/test_solver.py for a single right-angle unit tet hand calc (checking V, B, and Ke), symmetry of Ke, and checking that Ke has 6 zero eigenvalues for the rigid-body modes and 6 positive ones. Run pytest when you're done and tell me what passed.
+  
+**Follow up Prompt:**
+  > skip the cross-model check and go ahead and fix the practical findings.
+  > - explicitly symmetrize Ke with 0.5 * (Ke + Ke.swapaxes(1, 2)) so it's exact for CG.
+  > - use direct division instead of 1.0 / six_v. also add finiteness checks on B, D, and Ke.
+  > - reject non-integer element indices and non-real node coordinates instead of silently casting. also still validate inputs when m == 0.
+  > - for the degeneracy check: use dimensionless scale-relative tolerance (compared to edge length cubed) so small millimeter-scale meshes in SI units still work fine.
+  > - add edge-case tests in tests/test_solver.py for empty elements, bad shapes, out-of-range/negative indices, and NaN/inf inputs.
+
+Run pytest and ruff check when done and let send the results to me
+
+- **Files Created / Modified:**
+  - `src/fesolver/solver/tet4.py`
+  - `src/fesolver/solver/__init__.py`
+  - `tests/test_solver.py`
+- **Manual Engineering Verification:**
+  - Checked `tet4.py` to confirm `B` uses engineering shear in `[xx, yy, zz, xy, yz, zx]` Voigt order matching `types.py` and computes `Ke = V * B^T D B` with `np.einsum`.
+  - Ran `pytest tests/test_solver.py -v` (14 passed) and `ruff check src tests` (clean). Verified single right-angle unit tet hand calc (`V = 1/6`), exact symmetry, and 6 zero eigenvalues for rigid-body modes.
+- **Bugs Caught / Follow-up Iterations:**
+  - The adversarial numerics review flagged ~1e-16 floating-point asymmetry in `Ke` from contraction order, potential overflow from `1.0 / six_v`, missing finiteness/dtype checks, and no scale-relative degeneracy check for coplanar slivers.
+  - Followed up to explicitly symmetrize `Ke = 0.5 * (Ke + Ke.swapaxes(1, 2))` (important for CG in X5), switch to direct division, add a dimensionless degeneracy check so mm-scale SI meshes still pass, and expand edge-case tests from 7 to 14.
+
+---
+
+## Task X2 — COO -> CSR Assembly
+- **Date:**
+- **Branch:** `feat/solver-assembly`
+- **Skills Invoked:**
+- **Exact Prompt:**
+  >
+- **Files Created / Modified:**
+- **Manual Engineering Verification:**
+- **Bugs Caught / Follow-up Iterations:**
+- **Commit:**
+
+---
+
+## Task X3 — Dirichlet BC Elimination & Direct Solve
+- **Date:**
+- **Branch:** `feat/solver-dirichlet-direct`
+- **Skills Invoked:**
+- **Exact Prompt:**
+  >
+- **Files Created / Modified:**
+- **Manual Engineering Verification:**
+- **Bugs Caught / Follow-up Iterations:**
+- **Commit:**
+
+---
+
+## Task X4 — Reactions, Equilibrium Check & Singular-System Error
+- **Date:**
+- **Branch:** `feat/solver-reactions`
+- **Skills Invoked:**
+- **Exact Prompt:**
+  >
+- **Files Created / Modified:**
+- **Manual Engineering Verification:**
+- **Bugs Caught / Follow-up Iterations:**
+- **Commit:**
+
+---
+
+## Task X5 — CG + Preconditioner & 50k-Element Benchmark
+- **Date:**
+- **Branch:** `feat/solver-cg-benchmark`
+- **Skills Invoked:**
+- **Exact Prompt:**
+  >
+- **Files Created / Modified:**
+- **Manual Engineering Verification:**
+- **Bugs Caught / Follow-up Iterations:**
+- **Commit:**
+
+---
+
+## Task X6 — Cantilever Convergence Study vs. Beam Theory
+- **Date:**
+- **Branch:** `feat/solver-cantilever-convergence`
+- **Skills Invoked:**
+- **Exact Prompt:**
+  >
+- **Files Created / Modified:**
+- **Manual Engineering Verification:**
+- **Bugs Caught / Follow-up Iterations:**
+- **Commit:**
