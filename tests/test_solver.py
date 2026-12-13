@@ -1538,5 +1538,177 @@ def test_prescribed_rigid_translation_and_near_incompressible_material_solve_cle
     )
 
 
+# ----------------------------------------------------------------------------- X6: Cantilever convergence study
+def test_analytical_cantilever_deflection_hand_calc():
+    from fesolver.solver.convergence import CantileverSpec, analytical_cantilever_deflection
+
+    # 1. Square cross section: 2.0 x 0.1 x 0.1 m
+    spec = CantileverSpec(
+        lx=2.0,
+        ly=0.1,
+        lz=0.1,
+        tip_load=1000.0,
+        youngs_modulus=200e9,
+        poissons_ratio=0.3,
+        density=7850.0,
+        shear_correction=5.0 / 6.0,
+    )
+    delta_eb, delta_timo = analytical_cantilever_deflection(spec)
+
+    # Hand calc: I = 0.1^4 / 12 = 1e-4 / 12; P*L^3 / (3*E*I) = 1.6e-3 m
+    # G = 200e9 / 2.6; shear = 1000*2 / ((5/6)*G*0.01) = 3.12e-6 m
+    assert delta_eb == pytest.approx(1.6e-3, rel=1e-12)
+    assert delta_timo == pytest.approx(1.60312e-3, rel=1e-12)
+    assert delta_timo > delta_eb
+
+    # 2. Non-square rectangular cross section (ly != lz) guards against swapping width/height in I
+    rect_spec = CantileverSpec(
+        lx=1.2,
+        ly=0.06,
+        lz=0.12,
+        tip_load=1500.0,
+        youngs_modulus=200e9,
+        poissons_ratio=0.3,
+    )
+    rect_eb, rect_timo = analytical_cantilever_deflection(rect_spec)
+    expected_i = 0.06 * (0.12**3) / 12.0  # 8.64e-6 m^4 (swapping ly/lz gives 2.16e-6)
+    expected_eb = 1500.0 * (1.2**3) / (3.0 * 200e9 * expected_i)
+    expected_g = 200e9 / (2.0 * 1.3)
+    expected_timo = expected_eb + 1500.0 * 1.2 / ((5.0 / 6.0) * expected_g * (0.06 * 0.12))
+    assert rect_eb == pytest.approx(expected_eb, rel=1e-12)
+    assert rect_timo == pytest.approx(expected_timo, rel=1e-12)
+
+
+def test_consistent_tip_traction_force_area_weighted_and_validated():
+    from fesolver.solver.convergence import consistent_tip_traction_force
+
+    lx, ly, lz = 1.0, 0.2, 0.1
+    mesh = make_box_mesh(nx=6, ny=2, nz=2, lx=lx, ly=ly, lz=lz)
+    tip_load = 1000.0
+    force = consistent_tip_traction_force(mesh, lx=lx, tip_load=tip_load)
+
+    assert force.shape == (3 * mesh.n_nodes,)
+    force_3d = force.reshape(mesh.n_nodes, 3)
+    np.testing.assert_allclose(force_3d.sum(axis=0), [0.0, 0.0, -tip_load], rtol=1e-12, atol=1e-10)
+    non_tip = ~np.isclose(mesh.nodes[:, 0], lx)
+    np.testing.assert_array_equal(force_3d[non_tip], 0.0)
+
+    # Consistent traction on a 2x2 quad grid gives unequal corner vs center nodal loads:
+    # center node has 4x the tributary area of a 1-triangle corner node (and 2x of a 2-tri corner)
+    center_id = int(
+        np.flatnonzero(np.all(np.isclose(mesh.nodes, [lx, ly / 2, lz / 2]), axis=1))[0]
+    )
+    corner_ids = [
+        int(np.flatnonzero(np.all(np.isclose(mesh.nodes, [lx, y, z]), axis=1))[0])
+        for y in (0.0, ly)
+        for z in (0.0, lz)
+    ]
+    center_fz = abs(force_3d[center_id, 2])
+    assert center_fz == pytest.approx(tip_load / 4.0, rel=1e-12)
+    assert np.all(np.abs(force_3d[corner_ids, 2]) < center_fz)
+
+    # Calling with x=0.0 selects no +X face (outward normal is -X)
+    with pytest.raises(ValueError):
+        consistent_tip_traction_force(mesh, lx=0.0, tip_load=tip_load)
+
+
+def test_cantilever_mesh_refinement_converges_monotonically_to_beam_theory():
+    from fesolver.solver.convergence import (
+        CantileverSpec,
+        format_markdown_table,
+        run_cantilever_case,
+        run_convergence_study,
+    )
+
+    spec = CantileverSpec(
+        lx=1.0,
+        ly=0.08,
+        lz=0.12,
+        tip_load=1000.0,
+        youngs_modulus=200e9,
+        poissons_ratio=0.3,
+    )
+    # Fast coarse-to-medium progression refining both length and cross-section (dx ~ dy ~ dz)
+    rows = run_convergence_study(
+        spec, refinements=[(10, 1, 1), (20, 2, 2), (40, 4, 4), (60, 6, 6)]
+    )
+    assert len(rows) == 4
+
+    for r in rows:
+        assert r.n_elements > 0
+        assert r.n_nodes > 0
+        assert 0 < r.n_free_dofs < r.n_dofs == 3 * r.n_nodes
+        assert r.solve_s >= 0.0
+        # Linear tet4 under-predicts deflection (overly stiff / shear locking on coarse meshes)
+        assert 0.0 < r.tip_deflection_m < r.eb_deflection_m < r.timoshenko_deflection_m
+        assert r.error_vs_eb_pct < 0.0
+        assert r.error_vs_timoshenko_pct < 0.0
+
+    # Element count, DOF count, and tip deflection increase monotonically; errors decrease
+    for prev, curr in zip(rows[:-1], rows[1:], strict=True):
+        assert prev.n_elements < curr.n_elements
+        assert prev.n_dofs < curr.n_dofs
+        assert prev.tip_deflection_m < curr.tip_deflection_m
+        assert abs(prev.error_vs_eb_pct) > abs(curr.error_vs_eb_pct)
+        assert abs(prev.error_vs_timoshenko_pct) > abs(curr.error_vs_timoshenko_pct)
+
+    # Coarse mesh exhibits severe tet4 shear locking; 60x6x6 clears most locking (~10-12% error)
+    assert abs(rows[0].error_vs_eb_pct) > 50.0
+    assert abs(rows[-1].error_vs_eb_pct) < 12.0
+    assert abs(rows[-1].error_vs_timoshenko_pct) < 12.0
+
+    # CG option matches direct solver on coarse cantilever
+    row_cg = run_cantilever_case(spec, 20, 2, 2, method="cg")
+    assert row_cg.tip_deflection_m == pytest.approx(rows[1].tip_deflection_m, rel=1e-7)
+
+    # Markdown formatter produces expected header and one row per mesh
+    table = format_markdown_table(rows)
+    assert "| Mesh (`nx x ny x nz`) |" in table
+    assert "`60x6x6`" in table
+
+    # Micro-scale beam (lx=1e-6 m) does not collapse x=0 and x=lx node planes
+    micro_spec = CantileverSpec(lx=1e-6, ly=1e-7, lz=1e-7, tip_load=1e-9)
+    micro_row = run_cantilever_case(micro_spec, 10, 1, 1)
+    assert micro_row.tip_deflection_m > 0.0
+    assert micro_row.n_free_dofs == 120
+
+
+def test_convergence_validation_rejects_invalid_inputs():
+    from fesolver.solver.convergence import (
+        CantileverSpec,
+        analytical_cantilever_deflection,
+        consistent_tip_traction_force,
+        run_cantilever_case,
+        run_convergence_study,
+    )
+
+    with pytest.raises(ValueError):
+        CantileverSpec(lx=True)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        CantileverSpec(poissons_ratio=False)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        CantileverSpec(tip_load=float("nan"))
+    with pytest.raises(ValueError):
+        analytical_cantilever_deflection(CantileverSpec(lz=1e-120))
+
+    mesh = make_box_mesh(nx=2, ny=1, nz=1, lx=1.0, ly=0.1, lz=0.1)
+    with pytest.raises(ValueError):
+        consistent_tip_traction_force(mesh, lx=True, tip_load=100.0)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        consistent_tip_traction_force(mesh, lx=1.0, tip_load=1e308)
+
+    spec = CantileverSpec()
+    with pytest.raises(ValueError):
+        run_cantilever_case(spec, True, 1, 1)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        run_cantilever_case(spec, 1.5, 1, 1)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        run_convergence_study(spec, refinements=[])
+    with pytest.raises(ValueError):
+        run_convergence_study(spec, refinements=[(10, 1)])  # type: ignore[list-item]
+
+
+
+
 
 

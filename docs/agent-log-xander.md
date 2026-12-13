@@ -166,13 +166,30 @@ Run pytest and ruff check when done and let send the results to me
 
 ---
 
-## Task X6 — Cantilever Convergence Study vs. Beam Theory
-- **Date:**
+## Task X6 — Cantilever Mesh Convergence Study
+- **Date:** 2026-12-12
 - **Branch:** `feat/solver-cantilever-convergence`
-- **Skills Invoked:**
+- **Skills Invoked:** `spec-driven-development`, `test-driven-development`, `incremental-implementation`, `doubt-driven-development`
 - **Exact Prompt:**
-  >
+  > Onto the last core task, X6 from tasks/todo.md. Check spec/SPEC-solver.md, src/fesolver/core/types.py, src/fesolver/solver/static.py, tests/test_solver.py, and docs/ first. Make sure you use the workspace skills for spec/TDD and double-checking the numerics.
+
+  > Only build X6 right now: a mesh convergence study on a cantilever beam (tip deflection vs element count) compared against analytical beam theory. Don't edit types.py, don't touch examples/run_cantilever.py or docs/VERIFICATION.md. keep the study script inside src/fesolver/solver/ (like python -m fesolver.solver.convergence) and put the results table/notes in docs/CONVERGENCE.md (or wherever SPEC-solver.md says if it specifies a doc).
+
+  > Make sure it:
+  > - uses make_box_mesh and solve_static on a slender cantilever beam (fixed face at x=0, consistent transverse tip load at x=L) across a series of increasingly refined meshes (coarse to fine, refining both length and cross-section so tet4 shear locking clears up).
+  > - compares mean tip deflection against both Euler-Bernoulli (P*L^3 / (3*E*I)) and Timoshenko beam theory (accounting for shear deformation), reporting element count, DOF count, tip deflection, % error vs both theories, and solve time.
+  > - runs the convergence study at runtime and writes the measured table, beam parameters, command to reproduce, and a short note explaining tet4 shear locking / convergence behavior into docs/CONVERGENCE.md.
+  > - adds a fast unit test in tests/test_solver.py checking monotonic convergence toward beam theory across a few coarse-to-medium meshes (keeping default pytest fast).
+
+  > Run pytest -q -m "not gui" and ruff check src tests when you're done and tell me the convergence table and what passed.
+
 - **Files Created / Modified:**
-- **Manual Engineering Verification:**
+  - `src/fesolver/solver/convergence.py`
+  - `tests/test_solver.py`
+  - `docs/CONVERGENCE.md`
+- **Manual Verification:**
+  - Hand-checked Euler-Bernoulli (`P*L^3 / (3*E*I) = 0.200000 mm`) and Timoshenko (`+ P*L / (kappa*G*A) = 0.201560 mm`) deflections for the `1.0 x 0.1 x 0.1 m` steel cantilever under a `1000 N` area-weighted tip traction.
+  - Reviewed `docs/CONVERGENCE.md` results from `python -m fesolver.solver.convergence`: monotonic convergence from `0.044217 mm` (`-77.89%`, 60 tets, shear-locked) to `0.194171 mm` (`-2.91%` vs. EB / `-3.67%` vs. Timoshenko, 103,680 tets, `13.76 s` solve).
+  - Ran `pytest -q -m "not gui"` (63 passed, 1 xfailed in 2.41 s) and `ruff check src tests` (clean). Confirmed `types.py`, `examples/run_cantilever.py`, and `docs/VERIFICATION.md` were untouched.
 - **Bugs Caught / Follow-up Iterations:**
-- **Commit:**
+  - Single-model adversarial review caught scale-relative tolerance handling, bool/dtype/overflow guards, `+X` outward-normal validation for tip traction, and missing non-square (`ly != lz`) cross-section tests. All fixes were folded in and re-verified; skipped cross-model review.
