@@ -12,7 +12,7 @@ Size: XS/S/M. Every task: test first, PR, 1 approval, CI green (docs/GIT_WORKFLO
 - [ ] **K5 (M)** Materials DB >= 40 verified rows with sources + custom materials saved to user dir.
 - [ ] **K6 (S)** `examples/data/` sample meshes (box, bracket) made with Gmsh; `docs/MESHING.md` tested end-to-end.
 - [x] **K7 (S)** At M2: remove xfail from integration test, finish `examples/run_cantilever.py`, tag `v0.1`.
-- [ ] **K8 (M)** Help Shanko: wire real loaders into GUI after M1; review GUI PRs.
+- [x] **K8 (M)** Help Shanko: wire real loaders into GUI after M1; review GUI PRs.
 
 ## Xander — solver
 - [ ] **X1 (M)** Vectorised tet4 `Ke` (B matrix, V). AC: single-tet hand calc; symmetric; 6 zero eigenvalues.
