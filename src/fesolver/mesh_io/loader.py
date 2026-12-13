@@ -9,7 +9,7 @@ import numpy as np
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 
-from fesolver.core.mesh_utils import tri_areas_normals
+from fesolver.core.mesh_utils import tet_volumes, tri_areas_normals
 from fesolver.core.types import FloatArray, IntArray, Mesh
 
 _IGNORED_CELLS = {"vertex", "line", "triangle"}   # normal companions of a volume mesh
@@ -88,8 +88,23 @@ def _gmsh_face_ids(data: meshio.Mesh, remap: IntArray, mesh: Mesh) -> IntArray |
 
 
 def load_stl_surface(path: str | Path, unit_scale: float = 1.0) -> tuple[FloatArray, IntArray]:
-    """Read the original STL for display/reference only -> (vertices (V,3) m, triangles (T,3))."""
-    raise NotImplementedError("owner: Kaden (K4)")
+    """Read the original STL for display/reference only -> (vertices (V,3) m, triangles (T,3)).
+
+    `unit_scale` converts file units to metres (mm file -> 1e-3). ASCII or binary; corners
+    repeated between facets are merged. This cannot be solved on: it has no volume elements.
+    """
+    path = Path(path)
+    if path.suffix.lower() != ".stl":
+        raise ValueError(f"{path.name} is not an STL file. Use load_mesh for volume meshes.")
+    if unit_scale <= 0:
+        raise ValueError("unit_scale must be > 0 (use 1e-3 for an STL in millimetres)")
+    data = meshio.read(path, file_format="stl")
+    tris = np.asarray(data.cells_dict.get("triangle", np.empty((0, 3))), dtype=np.int64)
+    if not len(tris):
+        raise ValueError(f"{path.name} contains no triangles.")
+    vertices, index = np.unique(np.asarray(data.points, dtype=np.float64), axis=0,
+                                return_inverse=True)
+    return vertices * unit_scale, index.ravel()[tris].astype(np.int64)
 
 
 def segment_surface(mesh_nodes: FloatArray, tris: IntArray, angle_deg: float = 30.0) -> IntArray:
@@ -118,5 +133,32 @@ def segment_surface(mesh_nodes: FloatArray, tris: IntArray, angle_deg: float = 3
 
 
 def mesh_quality_report(mesh: Mesh) -> dict[str, float]:
-    """n_nodes, n_elements, min/max volume, worst aspect ratio, n_inverted, n_orphan_nodes."""
-    raise NotImplementedError("owner: Kaden (K4)")
+    """Size and quality numbers for a mesh, to check it before solving.
+
+    Keys: n_nodes, n_elements, min_volume and max_volume (signed, m^3), worst_aspect_ratio,
+    n_inverted (elements with volume <= 0), n_orphan_nodes (nodes no element uses).
+    Aspect ratio is longest edge / shortest altitude, scaled so a regular tet is 1; a flat
+    element gives inf.
+    """
+    if not mesh.n_elements:
+        raise ValueError("mesh has no elements")
+    volumes = tet_volumes(mesh.nodes, mesh.elements)
+    p = mesh.nodes[mesh.elements]                                       # (M, 4, 3)
+    i, j = np.triu_indices(4, k=1)
+    longest = np.linalg.norm(p[:, i] - p[:, j], axis=2).max(axis=1)
+    faces = p[:, [[1, 2, 3], [0, 2, 3], [0, 1, 3], [0, 1, 2]]]          # (M, 4, 3, 3)
+    areas = 0.5 * np.linalg.norm(
+        np.cross(faces[:, :, 1] - faces[:, :, 0], faces[:, :, 2] - faces[:, :, 0]), axis=2)
+    # altitude = 3 V / A, so the shortest one stands on the largest face
+    aspect = np.full(mesh.n_elements, np.inf)
+    np.divide(np.sqrt(2 / 3) * longest * areas.max(axis=1), 3 * np.abs(volumes),
+              out=aspect, where=volumes != 0)
+    return {
+        "n_nodes": mesh.n_nodes,
+        "n_elements": mesh.n_elements,
+        "min_volume": float(volumes.min()),
+        "max_volume": float(volumes.max()),
+        "worst_aspect_ratio": float(aspect.max()),
+        "n_inverted": int(np.count_nonzero(volumes <= 0)),
+        "n_orphan_nodes": int(mesh.n_nodes - len(np.unique(mesh.elements))),
+    }
