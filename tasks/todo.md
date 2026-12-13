@@ -8,7 +8,7 @@ Size: XS/S/M. Every task: test first, PR, 1 approval, CI green (docs/GIT_WORKFLO
 ## Kaden — mesh-io, materials, pipeline, CI
 - [ ] **K2 (M)** `load_mesh`: meshio read, tet-only, `unit_scale`, orientation fix. AC: box + curved sample mesh load; mm->m verified.
 - [ ] **K3 (M)** `segment_surface` feature-angle flood fill -> `surface_groups`. AC: box has 6 groups; cylinder has 3 (cap, cap, side).
-- [ ] **K4 (S)** `load_stl_surface`, `mesh_quality_report`, helpful STL-as-mesh error.
+- [x] **K4 (S)** `load_stl_surface`, `mesh_quality_report`, helpful STL-as-mesh error.
 - [ ] **K5 (M)** Materials DB >= 40 verified rows with sources + custom materials saved to user dir.
 - [ ] **K6 (S)** `examples/data/` sample meshes (box, bracket) made with Gmsh; `docs/MESHING.md` tested end-to-end.
 - [ ] **K7 (S)** At M2: remove xfail from integration test, finish `examples/run_cantilever.py`, tag `v0.1`.
