@@ -1,3 +1,4 @@
+"""Axial bar in tension against PL/AE and P/A (docs/VERIFICATION.md).  Run: python verify_axial.py"""
 import numpy as np
 
 from fesolver.conditions import select_tris_on_plane
