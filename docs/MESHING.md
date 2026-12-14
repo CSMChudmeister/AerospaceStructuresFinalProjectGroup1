@@ -34,3 +34,20 @@ gmsh.finalize()
 - STL is watertight (no holes) and units known (mm vs m vs in) -> set `unit_scale` in the loader.
 - Mesh is first-order tets, no inverted elements, no orphan nodes (`mesh_quality_report`).
 - Refine near holes/fillets; stress there converges slowly with tet4.
+
+## The two beam meshes (`examples/data/Simple_Beam.msh`, `Modified_Beam.msh`)
+Both are in **mm** (10 m x 1 m x 0.15 m, length along x) and were made from the STLs next to them:
+```
+python examples/mesh_extruded_stl.py examples/data/Simple_Beam.STL examples/data/Simple_Beam.msh
+python examples/mesh_extruded_stl.py examples/data/Modified_Beam.STL examples/data/Modified_Beam.msh
+```
+They are built for bending in **z**: 10 layers through the thickness, 25 mm along x, about 100 mm across y.
+Check, x = 0 fixed and 1 kPa on the top face, Aluminum 6061-T6 (the solver is linear, so results scale with pressure):
+
+| | fesolver (tet4) | Reference | Error |
+|---|---|---|---|
+| Simple: tip deflection | 59.2 mm | 64.5 mm (wL^4/8EI) | -8 % |
+| Modified: tip deflection | 48.1 mm | 52.7 mm (quadratic tet10 solve) | -9 % |
+| Modified: peak von Mises, edge of hole nearest the wall | 13.5 MPa | about 17.9 MPa (tet10, still rising slightly) | about -25 % |
+
+Tet4 is too stiff in bending, so these errors are all on the **unconservative** side.
